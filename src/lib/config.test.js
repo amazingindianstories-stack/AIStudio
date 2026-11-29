@@ -457,6 +457,10 @@ test("Seedance 2.5 supports an explicit 4k option", () => {
   assert.deepEqual(resolutionsForModel("Seedance 2.5", "video"), ["480p", "720p", "1080p", "4k"]);
 });
 
+test("Seedance 2.5's aspect-ratio picker keeps its six ratios and offers no adaptive button", () => {
+  assert.deepEqual(aspectRatiosForModel("Seedance 2.5", "video"), ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"]);
+});
+
 test("Seedance 2.0 keeps its own resolution set unaffected by the 2.5 branch", () => {
   assert.deepEqual(resolutionsForModel("Seedance 2.0", "video"), [
     "480p",

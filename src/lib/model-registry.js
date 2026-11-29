@@ -265,7 +265,7 @@ export const MODEL_REGISTRY = [
     videoInputTokenPricingKey: "Seedance 2.5 · per-token (video input)",
     usageCost: "seedance-token",
     capabilities: {
-      aspectRatios: [...VIDEO_ASPECTS, "adaptive"],
+      aspectRatios: VIDEO_ASPECTS,
       resolutions: ["480p", "720p", "1080p", "4k"],
       durations: [4, 5, 8, 10, 15, 20, 25, 30],
       durationRange: { min: 4, max: 30, step: 1 },

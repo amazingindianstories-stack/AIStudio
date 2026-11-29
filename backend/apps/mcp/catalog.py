@@ -141,7 +141,7 @@ def inputs(model):
                                         'mode': ['generate', 'edit', 'extend']}[name], 'default': chosen[name]}
     if model['id'] == 'seedance-25':
         found['constraints'] = {'draftResolution': '480p', 'finalResolutions': ['1080p', '4k'],
-                                'adaptiveRatioRequiredFor': ['edit', 'extend', 'firstFrame', 'firstLastFrame']}
+                                'adaptiveRatioRequiredAt4kFor': ['edit', 'extend', 'firstFrame', 'firstLastFrame']}
     return found
 
 

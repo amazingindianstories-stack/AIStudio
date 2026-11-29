@@ -75,7 +75,8 @@ def seedance_token_estimate(duration,resolution,video_input):
  """Current Seedance 2.5 token cost estimate in cents; a reference clip reserves 30 more seconds."""
  if resolution=='4k':
   from apps.generation.seedance_specs import estimate_4k
-  return estimate_4k(duration,video_input)
+  from apps.generation.services.pricing import read_pricing,seedance_4k_rates
+  return estimate_4k(duration,video_input,rates=seedance_4k_rates(read_pricing()))
  pixels={'480p':864*480,'720p':1440*810,'1080p':2560*1440}[resolution];seconds=duration+(30 if video_input else 0)
  rate=(7.0 if video_input else 11.7) if resolution=='1080p' else (6.4 if video_input else 10.7)
  return pixels*24*seconds/1024/1000000*rate*100

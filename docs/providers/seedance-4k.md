@@ -43,8 +43,10 @@ with video input. The documented estimate is
 A five-second 16:9 output without video input is about $4.568, rounded up to
 457 cents for enqueue. Unknown/adaptive ratios reserve the largest documented
 pixel count; video input reserves thirty input seconds. The video-input estimate
-is also at least the same output's no-video-input estimate. MCP bookings and the
-paid guard use that conservative estimate; the limited paid guard retains its
+is also at least the same output's no-video-input estimate. Estimates read the
+same configured 4K price rows as reconciliation, falling back to the published
+rates. MCP bookings hold the stored 4K estimate and the paid guard uses the
+same conservative estimate; the limited paid guard retains its
 existing doubled reservation and minimum hold.
 
 Final billing uses provider-reported total tokens at the resolution-specific

@@ -44,7 +44,8 @@ def compute_cost(input, pricing):
     if definition.get('id') == 'seedance-25' and input.get('resolution') == '4k':
         from apps.generation.seedance_specs import estimate_4k
         ratio = None if input.get('draftTaskId') or input.get('firstFrame') or input.get('videoTaskMode') in ('edit', 'extend') else input.get('aspectRatio')
-        return estimate_4k(input.get('duration') if isinstance(input.get('duration'), int) and input['duration'] > 0 else 30, bool(input.get('referenceVideos')), ratio)
+        return estimate_4k(input.get('duration') if isinstance(input.get('duration'), int) and input['duration'] > 0 else 30, bool(input.get('referenceVideos')), ratio,
+                           seedance_4k_rates(pricing))
     row = rows.get(definition.get('pricingKey', input['model']))
     if definition.get('provider') == 'omnihuman' and (not row or row['unit'] != 'per_second' or row['unitCostCents'] <= 0):
         raise ValueError('OmniHuman pricing is not configured. Ask an administrator to set the account rate before generating.')
@@ -73,15 +74,19 @@ def compute_cost(input, pricing):
     return math.floor(cents + .5)
 
 
+def seedance_4k_rates(pricing):
+    """Seedance 2.5 4K cents per million tokens (output, with video input): the configured rows, else the published rates."""
+    from apps.generation.seedance_specs import RATE_4K, VIDEO_RATE_4K
+    rows = {row['model']: row['unitCostCents'] for row in pricing}
+    return rows.get('Seedance 2.5 · 4k per-token', RATE_4K), rows.get('Seedance 2.5 · 4k per-token (video input)', VIDEO_RATE_4K)
+
+
 def seedance_token_cost(model, total_tokens, had_video_input, pricing, resolution=None):
     if type(total_tokens) not in (int, float) or not math.isfinite(total_tokens) or total_tokens < 0:
         return None
     definition = model_definition(model) or {}
     if definition.get('id') == 'seedance-25' and resolution == '4k':
-        from apps.generation.seedance_specs import RATE_4K, VIDEO_RATE_4K
-        key = definition['name'] + (' · 4k per-token (video input)' if had_video_input else ' · 4k per-token')
-        row = next((row for row in pricing if row['model'] == key), None)
-        rate = row['unitCostCents'] if row else (VIDEO_RATE_4K if had_video_input else RATE_4K)
+        rate = seedance_4k_rates(pricing)[1 if had_video_input else 0]
         return math.floor(rate * total_tokens / 1000000 + .5)
     key = definition.get('videoInputTokenPricingKey' if had_video_input else 'tokenPricingKey',
         model + (' · per-token (video input)' if had_video_input else ' · per-token'))
