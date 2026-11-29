@@ -59,6 +59,12 @@ class PureProviderParityTests(SimpleTestCase):
             self.assertNotIn('\u2014', item['hint'])
             kling_frozen[identifier] = item['hint'].replace(' - ', ' \u2014 ', 1)
         frozen = [{**item, 'hint': kling_frozen[item['id']]} if item['id'] in kling_frozen else item for item in frozen]
+        # Seedance 2.5 4K (2026-11-28) postdates the frozen Node registry: one more resolution, named in the hint.
+        seedance_25 = next(item for item in frozen if item['id'] == 'seedance-25')
+        self.assertEqual(seedance_25['capabilities']['resolutions'][-1], '4k')
+        frozen = [{**item, 'hint': item['hint'].replace('1080p/4K, ', '1080p, '),
+                   'capabilities': {**item['capabilities'], 'resolutions': item['capabilities']['resolutions'][:-1]}}
+                  if item is seedance_25 else item for item in frozen]
         request = {'modelIds': [item['id'] for item in frozen] + [item['name'] for item in frozen] + ['unknown'],
                    'seedream': [], 'references': []}
         for resolution in ('1K', '1.5K', '2K', '4K', None):

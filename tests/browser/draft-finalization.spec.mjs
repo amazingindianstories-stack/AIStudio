@@ -64,7 +64,7 @@ test('Generate 1080p final finalizes the draft on screen, after keyboard navigat
     await expect(viewer.getByText(promptB, { exact: true })).toBeVisible();
     const finalize = page.waitForRequest(request => request.url().endsWith('/api/generate/video/finalize') && request.method() === 'POST');
     await confirmation.getByRole('button', { name: 'Generate final', exact: true }).click();
-    expect((await finalize).postDataJSON()).toEqual({ sourceGenerationId: b });
+    expect((await finalize).postDataJSON()).toEqual({ sourceGenerationId: b, resolution: '1080p' });
 
     // Django links the final to exactly that draft and its provider task, and nothing to draft A.
     await expect.poll(async () => (await db`SELECT count(*)::int AS n FROM generations WHERE source_generation_id = ${b}`)[0].n).toBe(1);
