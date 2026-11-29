@@ -91,6 +91,10 @@ class FourKApiTests(TransactionTestCase):
             row = Generation.objects.get(pk=response.json()['id'])
             self.assertEqual((row.resolution, row.aspect_ratio, row.draft_mode, row.bitrate_mode), ('4k', ratio, False, 'high'))
             self.assertEqual(row.cost_cents, estimate_4k(5, False, ratio))
+        # Web JSON numbers arrive as floats; an explicit duration must price as that duration, not the 30 s fallback.
+        response = self.post({'model': 'Seedance 2.5', 'prompt': 'A lantern', 'resolution': '4k', 'aspectRatio': '16:9', 'duration': 5})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Generation.objects.get(pk=response.json()['id']).cost_cents, 457)
         response = self.post({'model': 'Seedance 2.5', 'prompt': 'Default'})
         self.assertEqual(Generation.objects.get(pk=response.json()['id']).resolution, '1080p')
         count = Generation.objects.count()

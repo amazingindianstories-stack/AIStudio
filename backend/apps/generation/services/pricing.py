@@ -44,7 +44,7 @@ def compute_cost(input, pricing):
     if definition.get('id') == 'seedance-25' and input.get('resolution') == '4k':
         from apps.generation.seedance_specs import estimate_4k
         ratio = None if input.get('draftTaskId') or input.get('firstFrame') or input.get('videoTaskMode') in ('edit', 'extend') else input.get('aspectRatio')
-        return estimate_4k(input.get('duration') if isinstance(input.get('duration'), int) and input['duration'] > 0 else 30, bool(input.get('referenceVideos')), ratio,
+        return estimate_4k(input.get('duration'), bool(input.get('referenceVideos')), ratio,
                            seedance_4k_rates(pricing))
     row = rows.get(definition.get('pricingKey', input['model']))
     if definition.get('provider') == 'omnihuman' and (not row or row['unit'] != 'per_second' or row['unitCostCents'] <= 0):
