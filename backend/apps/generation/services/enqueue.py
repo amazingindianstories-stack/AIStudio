@@ -206,6 +206,17 @@ def video_input(body, user_id=None):
     first = body.get('firstFrame') if isinstance(body.get('firstFrame'),str) else body.get('continuationFrame')
     first = first if frames and isinstance(first,str) else UNDEFINED
     last = body.get('lastFrame') if frames and isinstance(body.get('lastFrame'),str) else UNDEFINED
+    if model_definition(model).get('id') == 'seedance-25' and resolution == '4k':
+        if body.get('videoTaskMode', 'generate') not in ('generate', 'edit', 'extend'):
+            raise InvalidRequest('Unsupported Seedance 2.5 video task mode.')
+        if ratio not in capability(model, 'aspectRatios', []) and ratio != 'adaptive':
+            raise InvalidRequest('Seedance 2.5 4K does not support this aspect ratio.')
+        if (mode != 'generate' or truthy(first)) and body.get('aspectRatio') not in (None, 'adaptive'):
+            raise InvalidRequest('Seedance 2.5 4K Edit, Extend and frame tasks require adaptive aspect ratio.')
+        if mode != 'generate' or truthy(first):
+            ratio = 'adaptive'
+        if mode == 'edit' and body.get('duration') not in (None, -1):
+            raise InvalidRequest('Seedance 2.5 Edit requires automatic duration (-1).')
     if mode != 'generate' and (truthy(first) or truthy(last)): raise InvalidRequest('Frame generation cannot be combined with Edit/Extend.')
     if truthy(last) and not truthy(first): raise InvalidRequest('A first frame is required when providing a last frame.')
     if not prompt and not is_provider_model(model, 'omnihuman'): raise InvalidRequest('Prompt is required.')
@@ -592,10 +603,12 @@ def validate_draft(source, now=None):
     return None
 
 
-def build_final(source,user_id,now=None):
+def build_final(source,user_id,now=None,*,resolution='1080p'):
+    if resolution not in ('1080p', '4k'):
+        raise InvalidRequest('Seedance 2.5 final resolution must be 1080p or 4k.')
     now = now_ms() if now is None else now
     item = dict(id=str(uuid.uuid4()),kind='video',status='queued',prompt=source.prompt,model=source.model,
-        aspectRatio=source.aspect_ratio,resolution='1080p',userId=str(user_id),costBasis='estimated',
+        aspectRatio=source.aspect_ratio,resolution=resolution,userId=str(user_id),costBasis='estimated',
         draftMode=False,sourceGenerationId=str(source.id),draftTaskId=source.task_id,createdAt=now,updatedAt=now)
     for field in ('duration','reference_images','reference_videos','reference_audios','project_id','folder_id','generate_audio','bitrate_mode','video_task_mode'):
         value = getattr(source,field)

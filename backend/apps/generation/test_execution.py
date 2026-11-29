@@ -97,11 +97,11 @@ class VideoPreparationTests(SimpleTestCase):
         calls = []
         deps.seedance_final = lambda input, **kwargs: calls.append(input) or 'final-task'
         deps.assets = lambda *_: self.fail('Draft finalization assembled references')
-        draft = self.item(draft_task_id='draft-id')
+        draft = self.item(draft_task_id='draft-id', resolution='4k')
         outcome = video_execution.submit_video(draft, signal=Cancellation(), on_task=lambda *args: None,
             count=3, dependencies=deps, env={'SEEDANCE_CALLBACK_URL': 'https://app.example/api/webhooks/seedance?token=old', 'SEEDANCE_CALLBACK_SECRET': 'fixture'})
         self.assertEqual(outcome['task_id'], 'final-task')
-        self.assertEqual(calls, [{'modelDisplay': 'Seedance 2.5', 'draftTaskId': 'draft-id',
+        self.assertEqual(calls, [{'modelDisplay': 'Seedance 2.5', 'draftTaskId': 'draft-id', 'resolution': '4k',
             'callbackUrl': f'https://app.example/api/webhooks/seedance?token=fixture&generation={draft.id}'}])
 
     def test_portrait_asset_uri_shortcuts_and_nonjpeg_conversion(self):

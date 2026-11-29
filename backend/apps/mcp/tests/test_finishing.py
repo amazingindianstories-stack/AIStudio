@@ -235,6 +235,18 @@ class FinalizeToolTests(StorageMixin, McpCase):
     def finalize(self, arguments, raw=None, mode='legacy'):
         return self.call(raw or self.raw, 'finalize_draft', {'wait': False, **arguments}, mode)
 
+    def test_explicit_4k_final_is_quoted_confirmed_and_bound_to_the_requested_resolution(self):
+        raw = self.token(cap=5000)
+        for era in ERAS:
+            source = self.draft()
+            quoted = self.finalize({'id': str(source.id), 'resolution': '4k'}, raw=raw, mode=era).structured_content
+            self.assertEqual(quoted['outcome'], 'quote_required')
+            self.assertIn('4k', quoted['quote']['summary'])
+            self.assertGreaterEqual(quoted['quote']['costCents'], 457)
+            done = self.call(raw, 'finalize_draft', quoted['next']['arguments'], era).structured_content
+            row = Generation.objects.get(pk=done['generation']['id'])
+            self.assertEqual((row.resolution, row.draft_task_id), ('4k', 'draft-task'))
+
     def test_listing_and_annotations(self):
         self.assertNotIn('finalize_draft', self.tool_names(self.token(scopes=('veevee.read',))))
         async def find(client):

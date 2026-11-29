@@ -188,14 +188,14 @@ def draft_source(actor, source_generation_id):
     return source
 
 
-def quote_finalize(actor, source_generation_id):
+def quote_finalize(actor, source_generation_id, *, resolution='1080p'):
     """Price the final of a Seedance 2.5 draft exactly as ``finalize_draft`` would queue it; nothing is stored.
 
     Returns the priced values an agent's budget needs (``duration``, ``resolution``, ``referenceVideos``).
     """
     source = draft_source(actor, source_generation_id)
     try:
-        item = enqueue.build_final(source, actor.id)
+        item = enqueue.build_final(source, actor.id, resolution=resolution)
     except ValueError as error:
         raise invalid(error) from None
     except Exception:
@@ -218,32 +218,34 @@ def receipt_refused(error):
     return Refused(error.status, {'error': str(error), 'code': error.code})
 
 
-def finalize_draft(actor, source_generation_id, *, idempotency_key=None, origin=None, admit=None):
-    """Queue the 1080p final of a Seedance 2.5 draft, billed to ``actor``, and return its public item.
+def finalize_draft(actor, source_generation_id, *, resolution='1080p', idempotency_key=None, origin=None, admit=None):
+    """Queue the explicitly chosen final of a Seedance 2.5 draft (1080p by default), billed to ``actor``, and return its public item.
 
     Agent callers pass ``idempotency_key``, ``origin`` and ``admit`` as for ``submit_generation``; reusing an
     in-flight final admits and charges nothing. The web passes none of them.
     """
     source = draft_source(actor, source_generation_id)
+    if resolution not in ('1080p', '4k'):
+        raise Refused(400, {'error': 'Seedance 2.5 final resolution must be 1080p or 4k.'})
     key = receipt_key(idempotency_key, actor.id)
     try:
-        # One in-flight final per draft: concurrent requests (double clicks,
+        # One in-flight final per draft and resolution: concurrent requests (double clicks,
         # other tabs or users) serialize on the source row and reuse a queued or
         # running final instead of submitting a second billable render. Once a
         # final has finished, finalizing the same draft again is deliberate.
         found = {}
         def queue():
             Generation.objects.select_for_update().filter(pk=source.id).first()
-            existing = (Generation.objects.filter(source_generation_id=source.id, draft_task_id=source.task_id,
+            existing = (Generation.objects.filter(source_generation_id=source.id, draft_task_id=source.task_id, resolution=resolution,
                         status__in=['queued', 'running']).order_by('created_at').first())
             if existing is not None:
                 found['row'] = existing
                 return {'id': str(existing.id)}
-            item = enqueue.build_final(source, actor.id)
+            item = enqueue.build_final(source, actor.id, resolution=resolution)
             admitted(admit, item)
             found.update(row=enqueue.persist({**item, **origin_values(origin)}), item=item)
             return {'id': item['id']}
-        receipt = idempotency.execute('GENERATION_FINALIZE', {'sourceGenerationId': source_generation_id}, queue,
+        receipt = idempotency.execute('GENERATION_FINALIZE', {'sourceGenerationId': source_generation_id, **({'resolution': resolution} if resolution != '1080p' else {})}, queue,
                                       actor_id=actor.id, idempotency_key=key)
         if 'item' in found:
             item = found['item']

@@ -399,6 +399,15 @@ export const MediaCard = memo(function MediaCard({
         reason: finalizeBlocked,
         onSelect: ask("finalizeDraft", () => finalizeDraft(item.id)),
       },
+      finalizeBlocked !== undefined && {
+        key: "finalize-4k",
+        label: "Generate 4K final",
+        hint: "Higher-cost 4K native MOV from this draft",
+        icon: BadgeCheck,
+        disabled: finalizeBlocked !== null,
+        reason: finalizeBlocked,
+        onSelect: ask("finalizeDraft4k", () => finalizeDraft(item.id, "4k")),
+      },
     ],
     [
       done && {
@@ -472,7 +481,7 @@ export const MediaCard = memo(function MediaCard({
 
   if (maintenance) {
     for (const group of menuGroups) for (const action of group) {
-      if (action && ["cancel", "retry", "retry-text", "finalize", "favorite", "delete"].includes(action.key)) {
+      if (action && ["cancel", "retry", "retry-text", "finalize", "finalize-4k", "favorite", "delete"].includes(action.key)) {
         action.disabled = true;
         action.reason = MAINTENANCE_MESSAGE;
       }

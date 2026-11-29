@@ -17,10 +17,11 @@ export function canFinalizeDraft(source, now = Date.now()) {
   return validateDraftForFinalization(source, now) === null;
 }
 
-export function buildFinalGeneration(source, { id, userId, costCents, now = Date.now() }) {
+export function buildFinalGeneration(source, { id, userId, costCents, resolution = "1080p", now = Date.now() }) {
+  if (!["1080p", "4k"].includes(resolution)) throw new Error("Final resolution must be 1080p or 4k.");
   return {
     id, kind: "video", status: "queued", prompt: source.prompt, model: source.model,
-    aspectRatio: source.aspectRatio, resolution: "1080p", duration: source.duration,
+    aspectRatio: source.aspectRatio, resolution, duration: source.duration,
     referenceImages: source.referenceImages, referenceVideos: source.referenceVideos,
     referenceAudios: source.referenceAudios, projectId: source.projectId, folderId: source.folderId,
     userId, costCents, costBasis: "estimated", generateAudio: source.generateAudio,

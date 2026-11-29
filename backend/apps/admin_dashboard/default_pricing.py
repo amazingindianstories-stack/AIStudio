@@ -60,6 +60,10 @@ DEFAULT_PRICING = [{'model': 'OmniHuman 2.0', 'unitCostCents': 0, 'unit': 'per_s
   'notes': "PLACEHOLDER enqueue-time estimate only, same rough shape as Seedance 2.0's rate — "
            'overwritten by the exact token-based cost (see the per-token rows below) the moment the '
            'task succeeds.'},
+ {'model': 'Seedance 2.5 · 4k per-token', 'unitCostCents': 470, 'unit': 'per_million_tokens',
+  'notes': 'BytePlus ModelArk 2026-11-28: 4K without video input, $4.70 per million tokens.'},
+ {'model': 'Seedance 2.5 · 4k per-token (video input)', 'unitCostCents': 290, 'unit': 'per_million_tokens',
+  'notes': 'BytePlus ModelArk 2026-11-28: 4K with video input, $2.90 per million tokens. Minimum floors unverified.'},
  {'model': 'Seedance 2.5 · per-token',
   'unitCostCents': 1070,
   'unit': 'per_million_tokens',

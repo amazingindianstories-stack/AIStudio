@@ -41,6 +41,10 @@ def compute_cost(input, pricing):
         amount = rate('Seedream 5.0 Pro · large' if width * height > 2610000 else 'Seedream 5.0 Pro')
         amount += max(0, input.get('referenceCount', 0) - 1) * rate('Seedream 5.0 Pro · extra reference')
         return math.floor(amount / 1000 + .5)
+    if definition.get('id') == 'seedance-25' and input.get('resolution') == '4k':
+        from apps.generation.seedance_specs import estimate_4k
+        ratio = None if input.get('draftTaskId') or input.get('firstFrame') or input.get('videoTaskMode') in ('edit', 'extend') else input.get('aspectRatio')
+        return estimate_4k(input.get('duration') if isinstance(input.get('duration'), int) and input['duration'] > 0 else 30, bool(input.get('referenceVideos')), ratio)
     row = rows.get(definition.get('pricingKey', input['model']))
     if definition.get('provider') == 'omnihuman' and (not row or row['unit'] != 'per_second' or row['unitCostCents'] <= 0):
         raise ValueError('OmniHuman pricing is not configured. Ask an administrator to set the account rate before generating.')
@@ -69,10 +73,16 @@ def compute_cost(input, pricing):
     return math.floor(cents + .5)
 
 
-def seedance_token_cost(model, total_tokens, had_video_input, pricing):
+def seedance_token_cost(model, total_tokens, had_video_input, pricing, resolution=None):
     if type(total_tokens) not in (int, float) or not math.isfinite(total_tokens) or total_tokens < 0:
         return None
     definition = model_definition(model) or {}
+    if definition.get('id') == 'seedance-25' and resolution == '4k':
+        from apps.generation.seedance_specs import RATE_4K, VIDEO_RATE_4K
+        key = definition['name'] + (' · 4k per-token (video input)' if had_video_input else ' · 4k per-token')
+        row = next((row for row in pricing if row['model'] == key), None)
+        rate = row['unitCostCents'] if row else (VIDEO_RATE_4K if had_video_input else RATE_4K)
+        return math.floor(rate * total_tokens / 1000000 + .5)
     key = definition.get('videoInputTokenPricingKey' if had_video_input else 'tokenPricingKey',
         model + (' · per-token (video input)' if had_video_input else ' · per-token'))
     row = next((row for row in pricing if row['model'] == key), None)

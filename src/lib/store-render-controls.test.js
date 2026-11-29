@@ -120,3 +120,25 @@ test("reusing a historical Gemini Omni Flash generation loads Gemini Omni Flash 
   assert.deepEqual([state.mode, state.model, state.aspectRatio, state.resolution, state.duration, state.generateAudio, state.prompt],
     ["video", "Gemini Omni Flash 1.2", "9:16", "720p", 6, false, "a lantern at dusk"]);
 });
+
+test("Seedance 2.5 4K is opt-in, Draft stays 480p, and switching providers cannot retain 4K", () => {
+  useStore.setState({ mode: "video", model: "Seedance 2.0", resolution: "1080p", draftMode: false });
+  useStore.getState().setModel("Seedance 2.5");
+  assert.equal(useStore.getState().resolution, "1080p");
+  useStore.getState().setResolution("4k");
+  assert.equal(useStore.getState().resolution, "4k");
+  useStore.getState().setDraftMode(true);
+  assert.equal(useStore.getState().resolution, "480p");
+  useStore.getState().setDraftMode(false);
+  assert.equal(useStore.getState().resolution, "480p");
+  useStore.getState().setResolution("4k");
+  useStore.getState().setModel("Seedance 2.0");
+  assert.equal(useStore.getState().resolution, "1080p");
+});
+
+
+test("returning from a constrained model never opts into Seedance 2.5 4K", () => {
+  useStore.setState({ mode: "video", model: "Gemini Omni Flash 1.2", resolution: "360p", draftMode: false });
+  useStore.getState().setModel("Seedance 2.5");
+  assert.equal(useStore.getState().resolution, "1080p");
+});

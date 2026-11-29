@@ -68,6 +68,12 @@ export const MEDIA_ACTION_COPY = {
     confirmLabel: "Generate final",
     maintenanceWrite: true,
   },
+  finalizeDraft4k: {
+    title: "Generate the 4K final?",
+    description: "Starts a new paid 4K generation from this draft. 4K costs more than 1080p. The draft stays in your library.",
+    confirmLabel: "Generate 4K final",
+    maintenanceWrite: true,
+  },
   cancelGeneration: {
     title: "Cancel this generation?",
     description: "Asks the provider to cancel this task. If it has already finished, its result is kept. Provider charges may still apply.",

@@ -89,6 +89,13 @@ def video_task_payload(input,env=None):
     limit = capability(display,'maxReferenceImages',None)
     if limit is not None and len(refs) > limit:
         raise SeedanceError(f'{display or "Seedance"} accepts at most {limit} reference images (got {len(refs)}).',code='too_many_reference_images',status=400)
+    if modern and input.get('resolution') == '4k':
+        if input.get('draftMode'):
+            raise SeedanceError('Seedance 2.5 draft generations must use 480p resolution.', code='invalid_resolution', status=400)
+        if input.get('ratio') not in (None, 'adaptive', '16:9', '9:16', '1:1', '4:3', '3:4', '21:9'):
+            raise SeedanceError('Unsupported Seedance 2.5 4K aspect ratio.', code='invalid_ratio', status=400)
+        if (input.get('taskMode') in ('edit', 'extend') or input.get('firstFrame')) and input.get('ratio') not in (None, 'adaptive'):
+            raise SeedanceError('Seedance 2.5 4K Edit, Extend and frame tasks require adaptive aspect ratio.', code='invalid_ratio', status=400)
     mode = input.get('taskMode') or 'generate'
     if mode not in ('generate','edit','extend'):
         raise SeedanceError('Unsupported video task mode.',code='invalid_task_mode',status=400)
@@ -152,9 +159,12 @@ def video_task_payload(input,env=None):
 
 
 def final_video_task_payload(input,env=None):
+    resolution = input.get('resolution') or '1080p'
+    if resolution not in ('1080p', '4k'):
+        raise SeedanceError('Seedance 2.5 final resolution must be 1080p or 4k.', code='invalid_resolution', status=400)
     body = {'model':pick_model(input.get('modelDisplay'),env),
         'content':[{'type':'draft_task','draft_task':{'id':input['draftTaskId']}}],
-        'resolution':'1080p','output_format':'mov'}
+        'resolution':resolution,'output_format':'mov'}
     if isinstance(input.get('callbackUrl'),str) and re.match('^https://',input['callbackUrl'],re.I):
         body['callback_url'] = input['callbackUrl']
     return body

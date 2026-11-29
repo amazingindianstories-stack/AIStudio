@@ -128,7 +128,7 @@ def prepare_upscale(principal, arguments):
 
 def prepare_finalize(principal, arguments):
     identifier = arguments['id'].lower()
-    price = submission.quote_finalize(principal.user, identifier)
+    price = submission.quote_finalize(principal.user, identifier, resolution=arguments.get('resolution', '1080p'))
     cost = controls.booked_cents(price['model'], price['costCents'], price['duration'], price['resolution'], price['referenceVideos'])
     summary = ', '.join(part for part in (f"{price['model']} final", f"{price['duration']} s" if price['duration'] else None,
                                           price['resolution']) if part)
@@ -136,8 +136,9 @@ def prepare_finalize(principal, arguments):
         summary += ' (estimate; the final cost is reconciled from provider tokens)'
 
     def submit(user, draft, *, idempotency_key, origin, admit):
-        return submission.finalize_draft(user, draft, idempotency_key=idempotency_key, origin=origin, admit=admit)
-    return paid.Priced(canonical={'id': identifier}, body=identifier, cost_cents=cost, summary=summary, submit=submit)
+        return submission.finalize_draft(user, draft['id'], resolution=draft.get('resolution', '1080p'), idempotency_key=idempotency_key, origin=origin, admit=admit)
+    values = {'id': identifier, **({'resolution': arguments['resolution']} if 'resolution' in arguments else {})}
+    return paid.Priced(canonical=values, body=values, cost_cents=cost, summary=summary, submit=submit)
 
 
 PREPARE.update(upscale_media=prepare_upscale, finalize_draft=prepare_finalize)
@@ -161,12 +162,13 @@ async def upscale_media(call):
 @register(
     name='finalize_draft', title='Finalize a Seedance draft', scope='veevee.generate', read_only=False, idempotent=True,
     open_world=True,
-    description=('Render the full-quality final of a Seedance 2.5 draft you approved. The final is a new 1080p generation '
+    description=('Render the full-quality final of a Seedance 2.5 draft you approved. The final is a new 1080p generation by default, or 4K when explicitly requested, '
                  'with the draft\'s prompt, length, references and folder; it outputs a native MOV.\n'
                  'Only a finished Seedance 2.5 draft (generate_video with draft: true) under seven days old can be '
-                 'finalized. If a final of this draft is already queued or running, you get that one and nothing more is '
+                 'finalized. If a final at this resolution is already queued or running, you get that one and nothing more is '
                  'charged.' + PAID_RESULT + URL_EXPIRY + ' ' + USER_DATA),
-    input_schema=obj({'id': {**results.UUID, 'description': 'The finished draft generation id.'}, **paid.PAID_CONTROLS}, ('id',)),
+    input_schema=obj({'id': {**results.UUID, 'description': 'The finished draft generation id.'},
+                      'resolution': {'enum': ['1080p', '4k'], 'description': 'Defaults to 1080p. Opt into 4k for a higher-cost final.'}, **paid.PAID_CONTROLS}, ('id',)),
     output_schema=results.RESULT_SCHEMA)
 async def finalize_draft(call):
     priced = await db(paid.price_of, prepare_finalize, call.principal, call.arguments)

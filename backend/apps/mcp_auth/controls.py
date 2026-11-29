@@ -109,7 +109,7 @@ def booked_cents(model, cost_cents, duration=None, resolution=None, reference_vi
     """
     from apps.generation.services.paid_guard import seedance_token_estimate
     cost = cost_cents or 0
-    if model != SEEDANCE_25 or type(duration) is not int or resolution not in ('480p', '720p', '1080p'):
+    if model != SEEDANCE_25 or type(duration) is not int or resolution not in ('480p', '720p', '1080p', '4k'):
         return cost
     return max(cost, math.ceil(seedance_token_estimate(duration, resolution, bool(reference_videos))))
 

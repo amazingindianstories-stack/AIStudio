@@ -1,0 +1,32 @@
+import { test, expect } from '@playwright/test';
+import { fixtureDatabase } from './fixture-db.mjs';
+import { createHmac } from 'node:crypto';
+
+test('Seedance 4K is an explicit composer choice and queues a native MOV without changing defaults', async ({ page, context, baseURL }, testInfo) => {
+  const payload = Buffer.from(JSON.stringify({ uid: 'e33e1832-9e29-427f-af61-796b842a4b37', ver: 0, exp: Date.now() + 3600000 })).toString('base64url');
+  const signature = createHmac('sha256', process.env.AUTH_SECRET).update(payload).digest('base64url');
+  await context.addCookies([{ name: 'veevee_session', value: `${payload}.${signature}`, url: baseURL }]);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: /Desktop fixture/ })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Video', exact: true }).click();
+  await page.getByRole('button', { name: /^Model:/ }).click();
+  await page.getByRole('menuitem', { name: /^Seedance 2\.5(?:\s|$)/ }).click();
+  await page.getByRole('button', { name: 'Generation settings', exact: true }).click();
+  await expect(page.getByRole('button', { name: '1080p', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '4K', exact: true }).click();
+  await page.screenshot({ path: testInfo.outputPath('seedance-4k-picker.png') });
+  await page.getByRole('button', { name: 'Generation settings', exact: true }).click();
+  await page.locator('textarea').first().fill('A lantern beside a quiet river');
+  const accepted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/generate/video' && response.request().method() === 'POST');
+  await page.getByTestId('prompt-composer').getByRole('button', { name: 'Generate', exact: true }).click();
+  const response = await accepted;
+  expect(response.ok()).toBeTruthy();
+  expect(response.request().postDataJSON()).toMatchObject({ model: 'Seedance 2.5', resolution: '4k', draftMode: false, bitrateMode: 'high' });
+  const { id } = await response.json();
+  const db = fixtureDatabase(process.env.E2E_DATABASE_URL);
+  await expect.poll(async () => (await db`SELECT status FROM generations WHERE id = ${id}`)[0]?.status, { timeout: 60000 }).toBe('succeeded');
+  const [row] = await db`SELECT resolution, url FROM generations WHERE id = ${id}`;
+  expect(row.resolution).toBe('4k');
+  if (process.env.E2E_FAKE_PROVIDER_URL) expect(row.url).toMatch(/\.mov$/);
+  await db.end();
+});

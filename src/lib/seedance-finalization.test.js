@@ -43,3 +43,9 @@ test("final row is linked, queued, 1080p, and preserves source display placement
     { status: "queued", resolution: "1080p", sourceGenerationId: "source", draftTaskId: "provider-task", projectId: "p", folderId: "f", prompt: "shot" }
   );
 });
+
+test("a 4K draft final is explicit and lower unsupported final sizes are refused", () => {
+  const source = { ...valid, id: "draft" };
+  assert.equal(buildFinalGeneration(source, { id: "final", resolution: "4k" }).resolution, "4k");
+  assert.throws(() => buildFinalGeneration(source, { id: "bad", resolution: "720p" }), /1080p or 4k/);
+});

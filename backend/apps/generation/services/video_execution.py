@@ -227,7 +227,7 @@ def submit_video(item, *, signal, on_task, count=1, dependencies=None, env=None)
         on_task(task_id, 0, 1)
         return {**base, 'task_id': task_id, 'poster': poster}
     if item.draft_task_id:
-        task_id = deps.seedance_final({'modelDisplay': item.model, 'draftTaskId': item.draft_task_id, 'callbackUrl': callbacks}, signal=signal)
+        task_id = deps.seedance_final({'modelDisplay': item.model, 'draftTaskId': item.draft_task_id, 'resolution': item.resolution, 'callbackUrl': callbacks}, signal=signal)
         on_task(task_id, 0, 1)
         return {**base, 'task_id': task_id}
     if is_provider_model(item.model, 'omnihuman'):

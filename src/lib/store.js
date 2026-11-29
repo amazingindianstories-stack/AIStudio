@@ -24,6 +24,7 @@ import {
   durationsForModel,
   durationRangeForModel,
   resolutionsForModel,
+  fallbackResolution,
   supportsAudio,
   supportsDraftMode,
   supportsBitrateMode,
@@ -807,7 +808,7 @@ export const useStore = create((set, get) => ({
         referenceTags,
         resolution: resolutions.includes(s.resolution)
           ? s.resolution
-          : resolutions[resolutions.length - 1],
+          : fallbackResolution(s.model, resolutions),
       };
     }),
   // @imgN is positional, as observed in Higgsfield Cinema Studio (removing ref 2,
@@ -1255,7 +1256,7 @@ export const useStore = create((set, get) => ({
       // rather than left to the enqueue route so the STORED row (and
       // therefore the library card) reflects what was actually requested,
       // not the composer's last manual aspect-ratio pick for this model.
-      aspectRatio: videoTaskMode === "generate" ? s.aspectRatio : "adaptive",
+      aspectRatio: videoTaskMode === "generate" && !(s.model === "Seedance 2.5" && s.resolution === "4k" && (s.firstFrame || s.continuationFrame)) ? s.aspectRatio : "adaptive",
       resolution: s.resolution,
       // Edit's duration is forced to "match the source" by the provider
       // layer regardless of what's sent (see providers/seedance.ts), so
@@ -1888,12 +1889,12 @@ export const useStore = create((set, get) => ({
     }
   },
 
-  finalizeDraft: async (id) => {
+  finalizeDraft: async (id, resolution = "1080p") => {
     try {
       const res = await apiFetch("/api/generate/video/finalize", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sourceGenerationId: id }),
+        body: JSON.stringify({ sourceGenerationId: id, resolution }),
       });
       const item = await res.json().catch(() => ({}));
       if (!res.ok) return { ok: false, error: apiErrorMessage(item, res.status) };
@@ -2179,7 +2180,7 @@ export const useStore = create((set, get) => ({
         assetLibraryOpen: false,
         resolution: resolutions.includes(s.resolution)
           ? s.resolution
-          : resolutions[resolutions.length - 1],
+          : fallbackResolution(s.model, resolutions),
       };
     });
   },

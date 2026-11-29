@@ -109,6 +109,11 @@ export function aspectRatiosForModel(model, kind) {
   return capability(model, "aspectRatios", ASPECT_RATIOS[kind]);
 }
 
+/** Keep Seedance 2.5's historical fallback even after adding an opt-in tier. */
+export function fallbackResolution(model, resolutions) {
+  return getModelDefinition(model)?.id === "seedance-25" ? "1080p" : resolutions[resolutions.length - 1];
+}
+
 /**
  * The aspect ratio and resolution a composer shows after `previous` (its model, ratio and resolution) moves to
  * `model`. The library composer's model switch and the board's "Create with AI" image controls both use it, so a
@@ -123,7 +128,7 @@ export function reconcileGenerationSettings(model, kind, previous, hasReference 
     ? "2K"
     : resolutions.includes(previous.resolution)
       ? previous.resolution
-      : resolutions[resolutions.length - 1];
+      : fallbackResolution(model, resolutions);
   const aspectRatios = aspectRatiosForModel(model, kind);
   const previousAspectRatios = aspectRatiosForModel(previous.model, kind);
   const aspectRatio = aspectRatios.includes("21:9") && !previousAspectRatios.includes("21:9")
@@ -275,7 +280,7 @@ export function imageSizeFor(model, aspectRatio, resolution) {
  *  sent, e.g. "2K · 2048x2048"; other models show the plain resolution. */
 export function resolutionLabel(model, aspectRatio, resolution) {
   const size = imageSizeFor(model, aspectRatio, resolution);
-  return size ? `${resolution} · ${size}` : resolution;
+  return size ? `${resolution} · ${size}` : resolution === "4k" ? "4K" : resolution;
 }
 
 /** Whether the provider itself calls this size experimental (GPT Image 2.5

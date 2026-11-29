@@ -139,6 +139,9 @@ def inputs(model):
             if name in chosen:
                 found[name] = {'enum': {'generateAudio': [True, False], 'draft': [True, False], 'bitrateMode': ['standard', 'high'],
                                         'mode': ['generate', 'edit', 'extend']}[name], 'default': chosen[name]}
+    if model['id'] == 'seedance-25':
+        found['constraints'] = {'draftResolution': '480p', 'finalResolutions': ['1080p', '4k'],
+                                'adaptiveRatioRequiredFor': ['edit', 'extend', 'firstFrame', 'firstLastFrame']}
     return found
 
 

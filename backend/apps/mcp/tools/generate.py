@@ -117,6 +117,8 @@ def canonical(kind, arguments):
     chosen = catalog.defaults(model)
     if values.get('draft') and model.get('capabilities', {}).get('draft'):
         chosen['resolution'] = '480p'          # Seedance 2.5 drafts render at 480p only
+    if model['id'] == 'seedance-25' and values.get('resolution') == '4k' and (values.get('mode') in ('edit', 'extend') or values.get('firstFrameId')):
+        chosen['aspectRatio'] = 'adaptive'
     if values.get('mode') == 'edit':
         chosen.pop('durationSeconds', None)    # an edit keeps the clip's length
     for key, value in chosen.items():
