@@ -174,7 +174,7 @@ test2('card context: right click opens the menu at the pointer with the generati
   await expect(details.locator('[data-detail="took"]')).toHaveText(/^\d+(s|m( \d{2}s)?)$/);
 
   const names = await menu(page).getByRole('menuitem').evaluateAll(items => items.map(item => item.dataset.menuItem));
-  expect(names).toEqual(['retry', 'edit', 'finalize', 'open', 'download', 'favorite', 'folder', 'select', 'delete']);
+  expect(names).toEqual(['retry', 'edit', 'finalize', 'finalize-4k', 'open', 'download', 'favorite', 'folder', 'select', 'delete']);
 
   // Opening another card's menu replaces this one; only one is ever open.
   await library.imageCard.locator('[data-card-open]').focus();

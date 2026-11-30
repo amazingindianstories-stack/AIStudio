@@ -56,7 +56,7 @@ def finalize(request):
         data = json_body(request)
     except Exception:
         return failure()
-    return respond(request,lambda: submission.finalize_draft(user,data.get('sourceGenerationId')),{'error':'Failed to queue the final render.'})
+    return respond(request,lambda: submission.finalize_draft(user,data.get('sourceGenerationId'), resolution=data.get('resolution', '1080p')),{'error':'Failed to queue the final render.'})
 
 
 @node_route(['GET'])

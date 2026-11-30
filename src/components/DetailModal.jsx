@@ -647,6 +647,7 @@ export function DetailModal() {
               <div className="flex flex-col gap-2 p-5 pt-2 border-t border-white/5 bg-ink-850/95 backdrop-blur z-10 shadow-[0_-10px_20px_rgba(0,0,0,0.2)]">
                 {selectedPiece && <p className="text-center text-xs text-white/60">Actions use: {selectedPiece.label}{selectedPiece.key === "source" ? " (original input)" : ""}</p>}
                 {canFinalizeDraft(item) && (
+                  <>
                   <button disabled={maintenance}
                     onClick={() => {
                       confirmation.ask("finalizeDraft", async () => {
@@ -660,6 +661,18 @@ export function DetailModal() {
                   >
                     <BadgeCheck className="h-4 w-4" /> Generate 1080p final
                   </button>
+                  <button disabled={maintenance}
+                    onClick={() => confirmation.ask("finalizeDraft4k", async () => {
+                      const result = await finalizeDraft(item.id, "4k");
+                      if (result === false || result?.ok === false) return result;
+                      setActiveId(null);
+                      return true;
+                    })}
+                    className="flex items-center justify-center gap-2 rounded-xl border border-emerald-400/40 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-400/15"
+                  >
+                    <BadgeCheck className="h-4 w-4" /> Generate 4K final
+                  </button>
+                  </>
                 )}
                 {item.kind === "image" && item.url && (
                   <>

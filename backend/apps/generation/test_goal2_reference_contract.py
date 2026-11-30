@@ -75,7 +75,7 @@ class Goal2ReferenceContractTests(SimpleTestCase):
         deps.seedance_final = lambda value, **kwargs: submitted.append(value) or 'final-' + value['draftTaskId']
         deps.assets = Mock(side_effect=AssertionError('final must not rebuild source'))
         for draft in ('draft-red', 'draft-green', 'draft-blue'):
-            item = SimpleNamespace(id=uuid4(), model='Seedance 2.5', task_id=None, draft_task_id=draft)
+            item = SimpleNamespace(id=uuid4(), model='Seedance 2.5', task_id=None, draft_task_id=draft, resolution='1080p')
             result = video_execution.submit_video(item, signal=Cancellation(), on_task=lambda *value: receipts.append(value), dependencies=deps, env={})
             self.assertEqual(result['task_id'], 'final-' + draft)
         self.assertEqual([value['draftTaskId'] for value in submitted], ['draft-red', 'draft-green', 'draft-blue'])

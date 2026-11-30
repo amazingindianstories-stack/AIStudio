@@ -131,6 +131,9 @@ const results=[];for(const value of JSON.parse(s)){try{const r=await fn(...Objec
                         self.assertEqual(oracle['status'],200)
                         self.assertEqual(len(oracle['body']['referenceAudios']),10)
                         self.assertEqual(actual,{'status':400,'body':{'error':'Seedance 2.5 accepts at most 10 reference audio clips (got 12).'}})
+                    elif value.get('model') == 'Seedance 2.5' and value.get('resolution') == 'bad':
+                        # Seedance 2.5 4K (2026-11-28) postdates the frozen Node route; only the listed resolutions differ.
+                        self.assertEqual(actual,{**oracle,'body':{'error':oracle['body']['error'].replace('480p/720p/1080p ','480p/720p/1080p/4k ')}})
                     else:
                         self.assertEqual(actual,oracle)
 

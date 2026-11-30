@@ -115,7 +115,7 @@ class ListModelsTests(Library):
         self.assertEqual(models['nano-banana-2-1']['price']['examples'],
                          [{'resolution': '1K', 'cents': 4}, {'resolution': '2K', 'cents': 6}, {'resolution': '4K', 'cents': 12}])
         # Seedance 2.5 lists what agents are quoted: at least the current token estimate, not the web placeholder ($0.98).
-        self.assertEqual([example['cents'] for example in models['seedance-25']['price']['examples']], [53, 147, 506])
+        self.assertEqual([example['cents'] for example in models['seedance-25']['price']['examples']], [53, 147, 506, 457])
         self.assertEqual(models['seedance-25']['price']['examples'][2],
                          {'resolution': '1080p', 'durationSeconds': 5, 'generateAudio': True, 'cents': 506})
         self.assertIn('Not priced yet', models['omnihuman-2']['price']['note'])

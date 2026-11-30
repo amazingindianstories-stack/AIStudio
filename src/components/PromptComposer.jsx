@@ -1020,7 +1020,7 @@ export function PromptComposer() {
                   : "Adaptive"}
               </span>
               <span className="composer-setting-separator text-white/35">·</span>
-              <span className="composer-secondary-setting">{s.resolution}</span>
+              <span className="composer-secondary-setting">{s.resolution === "4k" ? "4K" : s.resolution}</span>
               {s.mode === "video" && (
                 <>
                   <span className="composer-secondary-setting text-white/35">·</span>

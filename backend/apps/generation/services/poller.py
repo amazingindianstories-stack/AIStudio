@@ -345,13 +345,13 @@ def _best_of_cost(item, winner, succeeded, results, deps):
     the estimate); candidates that failed or were cancelled add nothing.
     """
     pricing = deps.pricing()
-    cost = seedance_token_cost(item.model, winner.get('totalTokens'), bool(item.reference_videos), pricing)
+    cost = seedance_token_cost(item.model, winner.get('totalTokens'), bool(item.reference_videos), pricing, item.resolution)
     if cost is None:
         return {}
     share = (item.cost_cents or 0) / len(results)
     for result in succeeded:
         if result is not winner:
-            other = seedance_token_cost(item.model, result.get('totalTokens'), bool(item.reference_videos), pricing)
+            other = seedance_token_cost(item.model, result.get('totalTokens'), bool(item.reference_videos), pricing, item.resolution)
             cost += math.floor(share + .5) if other is None else other
     return {'cost_cents': cost, 'cost_basis': 'reconciled'}
 
@@ -530,7 +530,7 @@ def advance(item, *, source='cron', signal=None, owner=None, provider=None, call
                 return _download_error(item, deps, owner, OMNIHUMAN_DOWNLOAD_FAILED if is_omnihuman else DOWNLOAD_ABANDONED,
                     window_ms=OMNIHUMAN_DOWNLOAD_WINDOW_MS if is_omnihuman else GIVE_UP_MS, error=error)
             if (model_definition(item.model) or {}).get('usageCost') == 'seedance-token':
-                cost = seedance_token_cost(item.model, result.get('totalTokens'), bool(item.reference_videos), deps.pricing())
+                cost = seedance_token_cost(item.model, result.get('totalTokens'), bool(item.reference_videos), deps.pricing(), item.resolution)
                 if cost is not None:
                     updates.update(cost_cents=cost, cost_basis='reconciled')
         updates.update(url=saved['url'], aspect_ratio=saved.get('aspectRatio') or item.aspect_ratio)

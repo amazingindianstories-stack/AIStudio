@@ -117,7 +117,7 @@ test('a finished Seedance 2.5 draft offers retry, finalization, download and the
     submittedAt: createdAt + 5_000, completedAt: createdAt + 77_000, costCents: 42, userId: 'u1', filename: 'Sati_001.mov', url: '/api/media/generations/d1.mov' };
   await harness(item, async ({ card }) => {
     await openMenu(card);
-    assert.deepEqual(menuKeys(), ['retry', 'edit', 'finalize', 'open', 'download', 'favorite', 'folder', 'select', 'delete']);
+    assert.deepEqual(menuKeys(), ['retry', 'edit', 'finalize', 'finalize-4k', 'open', 'download', 'favorite', 'folder', 'select', 'delete']);
     const menu = document.querySelector('[data-card-context-menu]');
     const detail = (name) => menu.querySelector(`[data-detail="${name}"]`).textContent;
     assert.equal(detail('creator'), 'Asha');
