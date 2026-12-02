@@ -4,6 +4,8 @@ import { notify, dismissNotice } from "./notify";
 
 // The last reference-audio limit notice, so a later attempt can withdraw it once the clips change.
 let audioProblemNotice = null;
+// The same for the reference-video total.
+let videoProblemNotice = null;
 
 
 import { create } from "zustand";
@@ -26,6 +28,7 @@ import {
   resolutionsForModel,
   fallbackResolution,
   supportsAudio,
+  referenceVideoLimits,
   supportsDraftMode,
   supportsBitrateMode,
   imageQualitiesForModel,
@@ -53,6 +56,7 @@ import { apiFetch as crossOriginFetch, retryWhileBusy, fetchRetryBusy } from "./
 import { apiErrorMessage } from "./api-error";
 import { loginUrlFor } from "./login-next";
 import { referenceAudioProblem, withAudioDurations } from "./audio-duration";
+import { referenceVideoProblem, withVideoDurations } from "./video-duration";
 import {
   clearFeedCache,
   dedupeFirstPage,
@@ -346,6 +350,18 @@ function restoreItemInPlace(set, item) {
     writeCachedItems(scopeKey(scope), items);
     return { items };
   });
+}
+
+/** Measure staged clips that have no length yet, so the composer can warn about the provider's total before Generate. */
+async function measureVideoNotes(get, set) {
+  const notes = get().videoNotes || [];
+  const measured = await withVideoDurations(notes);
+  if (measured === notes) return;
+  const lengths = new Map(measured.filter((note) => typeof note?.duration === "number").map((note) => [note.ref, note.duration]));
+  set((s) => ({
+    videoNotes: (s.videoNotes || []).map((note) =>
+      typeof note?.duration !== "number" && lengths.has(note?.ref) ? { ...note, duration: lengths.get(note.ref) } : note),
+  }));
 }
 
 /** Insert a freshly created row into the pools it belongs in. */
@@ -859,7 +875,7 @@ export const useStore = create((set, get) => ({
     const recent = get().recentSubmission;
     if (recent) set(structuredClone(recent));
   },
-  addReferenceVideo: (ref, note) =>
+  addReferenceVideo: (ref, note) => {
     set((s) => {
       const maxAllowed = 50 - s.referenceImages.length - s.referenceAudios.length;
       if (s.referenceVideos.includes(ref) || s.referenceVideos.length >= maxAllowed) {
@@ -873,7 +889,9 @@ export const useStore = create((set, get) => ({
         referenceVideos: [...s.referenceVideos, ref],
         videoNotes: [...(s.videoNotes || []), noteEntry],
       };
-    }),
+    });
+    measureVideoNotes(get, set);
+  },
   removeReferenceVideo: (index) =>
     set((s) => ({
       referenceVideos: s.referenceVideos.filter((_, i) => i !== index),
@@ -1228,6 +1246,21 @@ export const useStore = create((set, get) => ({
       if (audioProblem) {
         set({ generating: false });
         audioProblemNotice = notify(audioProblem.message);
+        return [];
+      }
+    }
+    if (videoProblemNotice !== null) { dismissNotice(videoProblemNotice); videoProblemNotice = null; }
+    if (s.mode === "video" && s.videoNotes?.length && referenceVideoLimits(s.model)) {
+      // The provider refuses reference clips longer in total than it accepts; stop before queueing.
+      const videoNotes = await withVideoDurations(s.videoNotes);
+      if (videoNotes !== s.videoNotes) {
+        set((state) => (state.videoNotes === s.videoNotes ? { videoNotes } : {}));
+        s = { ...s, videoNotes };
+      }
+      const videoProblem = referenceVideoProblem(s.model, videoNotes, prompt);
+      if (videoProblem) {
+        set({ generating: false });
+        videoProblemNotice = notify(videoProblem.message);
         return [];
       }
     }
@@ -2060,6 +2093,7 @@ export const useStore = create((set, get) => ({
     const paths = item.referenceImages ?? [];
     set({ referenceImages: [...paths], referenceIds: paths.map(() => newReferenceId()),
       referenceKinds: paths.map(() => "image"), referenceLabels: paths.map(() => ""), referenceTags: paths.map(() => "") });
+    measureVideoNotes(get, set);
     if (!choice.notice) return { ok: true };
     applyFallbackModel(get, set, choice.model);
     notify(choice.notice, { tone: "info" });

@@ -87,7 +87,11 @@ class PureProviderParityTests(SimpleTestCase):
             'Seedance 2.0 Mini': {'clipMin': 2, 'clipMax': 15, 'totalMax': 15},
             'Seedance 2.5': {'clipMin': 2, 'clipMax': 30, 'totalMax': 30},
             'OmniHuman 2.0': {'clipMin': 4, 'clipMax': 300, 'totalMax': 300, 'slackSeconds': 0}})
-        frozen = [{**item, 'capabilities': {key: value for key, value in item['capabilities'].items() if key != 'referenceAudioSeconds'}}
+        # referenceVideoSeconds (2026-12-02) too: Seedance 2.5's reference-clip total, checked at enqueue.
+        video_limits = {item['name']: item['capabilities'].get('referenceVideoSeconds') for item in MODEL_REGISTRY}
+        self.assertEqual({name: limits for name, limits in video_limits.items() if limits}, {'Seedance 2.5': {'totalMax': 30}})
+        added_limits = ('referenceAudioSeconds', 'referenceVideoSeconds')
+        frozen = [{**item, 'capabilities': {key: value for key, value in item['capabilities'].items() if key not in added_limits}}
                   for item in frozen]
         self.assertEqual(expected['models'], frozen)
         self.assertEqual(expected['modelIds'], [None if value in pro else provider_model_id(value, {}) for value in request['modelIds']])

@@ -111,3 +111,35 @@ test("cancel patches confirmed or reconciling state across loaded pools and retu
     useStore.setState(previous, true);
   }
 });
+
+test("reference clips longer in total than Seedance 2.5 accepts stop Generate before anything is sent", async () => {
+  const previous = useStore.getState();
+  const fetchBefore = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(url);
+    return new Response(JSON.stringify({ error: { message: "Queue is busy" } }), { status: 400 });
+  };
+  const clips = ["/api/media/uploads/video-reference/a", "/api/media/uploads/video-reference/b"];
+  useNotices.setState({ notices: [] });
+  useStore.setState({ mode: "video", model: "Seedance 2.5", prompt: "@vid1 then @vid2", generating: false, batchCount: 1,
+    referenceImages: [], referenceAudios: [], audioNotes: [], referenceVideos: clips,
+    videoNotes: [{ name: "a.mp4", ref: clips[0], duration: 26 }, { name: "b.mp4", ref: clips[1], duration: 26.04 }], items: [], pendingItems: [] });
+  try {
+    assert.deepEqual(await useStore.getState().generate(), []);
+    assert.deepEqual(useNotices.getState().notices.map((notice) => notice.text),
+      ["The reference videos add up to 52.0s. Seedance 2.5 accepts at most 30s of reference video in total. Trim or remove a clip."]);
+    assert.equal(calls.filter((url) => String(url).includes("/generate/video")).length, 0);
+    assert.equal(useStore.getState().generating, false);
+
+    useStore.getState().removeReferenceVideo(1);
+    useStore.setState({ prompt: "@vid1" });
+    await useStore.getState().generate();
+    assert.deepEqual(useNotices.getState().notices.map((notice) => notice.text), ["Queue is busy"], "the stale notice is withdrawn");
+    assert.equal(calls.filter((url) => String(url).includes("/generate/video")).length, 1);
+  } finally {
+    globalThis.fetch = fetchBefore;
+    useNotices.setState({ notices: [] });
+    useStore.setState(previous, true);
+  }
+});

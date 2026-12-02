@@ -9,6 +9,7 @@ from django.conf import settings
 from django.db import transaction
 from apps.admin_dashboard.models import AppSetting, UserLimit
 from apps.admin_dashboard.views import LIMITS, parse
+from apps.assets import video_limits
 from apps.assets.models import Asset
 from apps.assets.views import serialize as asset_json
 from apps.canvas.serialization import JS_WHITESPACE
@@ -27,6 +28,7 @@ from apps.library.services.naming import assign_generation_naming
 from apps.media.audio_duration import audio_seconds
 from apps.media.audio_inputs import MAX_AUDIO_BYTES
 from apps.media.images import save_reference_images
+from apps.media.keys import is_export_key, media_key_from_ref
 from apps.media.storage import get_storage
 from . import paid_guard
 from .pricing import compute_cost, read_pricing
@@ -473,6 +475,61 @@ def measure_reference_audio(ref):
     return audio_seconds(data)
 
 
+class ReferenceVideoRejected(InvalidRequest):
+    pass
+
+
+# BytePlus enforces Seedance 2.5's 30 s reference-video total as "<= 30.2", like its audio limit.
+VIDEO_LIMIT_SLACK_SECONDS = 0.2
+# Probing runs inside the enqueue request too, after the audio check; past this budget the remaining clips are left to the provider.
+VIDEO_CHECK_BUDGET_SECONDS = 6.0
+VIDEO_PROBE_SECONDS = 5.0
+
+
+def verify_reference_video_durations(item, measure=None, *, budget_seconds=VIDEO_CHECK_BUDGET_SECONDS, clock=time.monotonic):
+    """Refuse reference clips the provider would reject on their total length, before anything is queued.
+
+    Only the clips the worker sends are summed: the @vidN tags the prompt names, or every clip when it
+    names none (resolve_references). A clip that cannot be measured, or is reached after the time budget,
+    counts as unknown: the request is refused only when the clips measured already pass the limit.
+    """
+    limits = capability(item.get('model'), 'referenceVideoSeconds', None)
+    refs = item.get('referenceVideos') or []
+    if not limits or not refs:
+        return
+    measure = measure or measure_reference_video
+    sent = [n for n in mention_indices(item.get('prompt'), 'vid') if n <= len(refs)] or range(1, len(refs) + 1)
+    total, unknown = 0.0, False
+    deadline = clock() + budget_seconds
+    for index in sent:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            logger.warning('reference_video_check_budget_exhausted unchecked_from=%s', index)
+            break
+        seconds = measure(refs[index - 1], timeout=min(VIDEO_PROBE_SECONDS, remaining))
+        unknown = unknown or seconds is None
+        total += seconds or 0
+        if total > limits['totalMax'] + VIDEO_LIMIT_SLACK_SECONDS:
+            raise ReferenceVideoRejected(
+                f'The reference videos add up to {total:.1f}s{" or more" if unknown or index != sent[-1] else ""}. '
+                f'{string(item.get("model"))} accepts at most {limits["totalMax"]}s of reference video in total. '
+                'Trim or remove a clip and try again; nothing was queued.')
+
+
+def measure_reference_video(ref, *, timeout=VIDEO_PROBE_SECONDS):
+    """Seconds of a stored reference clip, read with ffprobe in place, or None when it cannot be measured."""
+    key = media_key_from_ref(ref, getattr(settings, 'GCP_MEDIA_CDN_URL', ''))
+    if not key or is_export_key(key):
+        return None
+    try:
+        info = video_limits.probe_stored(get_storage(), key, timeout=timeout)
+    except Exception as error:
+        logger.warning('reference_video_probe_failed reason=%s', type(error).__name__)
+        return None
+    seconds = info and info['seconds']
+    return seconds if seconds and math.isfinite(seconds) and seconds > 0 else None
+
+
 class ReferenceImageRejected(InvalidRequest):
     def __init__(self, message, reference_index=None):
         super().__init__(message)
@@ -541,6 +598,7 @@ def prepare_video(item, body, identifier, user_id):
         refs = save_reference_images(body.get('referenceImages') or [], identifier)
         return {'referenceImages': refs, 'costCents': cost}
     verify_reference_audio_durations(item)
+    verify_reference_video_durations(item)
     managed = getattr(settings, 'VEEVEE_MANAGED_PORTRAITS', False)
     model = item.get('model') or ''
     pooled = managed and not is_provider_model(model, 'omni') and not is_provider_model(model, 'higgsfield')

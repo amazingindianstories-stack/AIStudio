@@ -48,23 +48,23 @@ def parse(output):
     return {'containers': container.split(','), 'width': width, 'height': height, 'seconds': seconds, 'fps': _fps(stream)}
 
 
-def probe(source, protocols='file'):
+def probe(source, protocols='file', *, timeout=PROBE_SECONDS):
     """Facts about the video at `source` (path or https URL), or None when ffprobe cannot read it. Never raises."""
     binary = shutil.which('ffprobe')
     if not binary:
         return None
     try:
         result = subprocess.run([binary, '-v', 'error', '-protocol_whitelist', protocols, '-print_format', 'json', '-show_format', '-show_streams', source],
-                                capture_output=True, text=True, timeout=PROBE_SECONDS, check=True)
+                                capture_output=True, text=True, timeout=timeout, check=True)
     except (OSError, subprocess.SubprocessError):
         return None
     return parse(result.stdout)
 
 
-def probe_stored(storage, key):
+def probe_stored(storage, key, *, timeout=PROBE_SECONDS):
     from apps.media.posters import _source
     source, protocols = _source(storage, key)
-    return probe(source, protocols) if source else None
+    return probe(source, protocols, timeout=timeout) if source else None
 
 
 def problem(info):

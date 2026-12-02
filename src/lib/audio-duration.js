@@ -5,24 +5,29 @@ import { referenceAudioLimits } from "./config";
 export const AUDIO_LIMIT_SLACK_SECONDS = 0.2;
 
 /** Seconds of audio in a File/Blob or URL, or null when the browser cannot tell. */
-export function measureAudioDuration(source, { timeoutMs = 8000 } = {}) {
-  if (typeof Audio === "undefined" || !source) return Promise.resolve(null);
+export function measureAudioDuration(source, options) {
+  return measureMediaDuration(typeof Audio === "undefined" ? null : () => new Audio(), source, options);
+}
+
+/** Seconds of media read by the element `create` makes, or null when the browser cannot tell. */
+export function measureMediaDuration(create, source, { timeoutMs = 8000 } = {}) {
+  if (!create || !source) return Promise.resolve(null);
   const objectUrl = typeof source === "string" ? null : URL.createObjectURL(source);
   return new Promise((resolve) => {
-    const audio = new Audio();
+    const media = create();
     let timer = null;
     const finish = (seconds) => {
       clearTimeout(timer);
-      audio.removeAttribute("src");
-      audio.load();
+      media.removeAttribute("src");
+      media.load();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       resolve(Number.isFinite(seconds) && seconds > 0 ? seconds : null);
     };
     timer = setTimeout(() => finish(null), timeoutMs);
-    audio.preload = "metadata";
-    audio.onloadedmetadata = () => finish(audio.duration);
-    audio.onerror = () => finish(null);
-    audio.src = objectUrl || source;
+    media.preload = "metadata";
+    media.onloadedmetadata = () => finish(media.duration);
+    media.onerror = () => finish(null);
+    media.src = objectUrl || source;
   });
 }
 
@@ -74,6 +79,11 @@ export function referenceAudioProblem(model, notes = [], prompt = "") {
 
 /** Fill in missing lengths (drafts restored from history) without touching measured notes. */
 export async function withAudioDurations(notes = [], measure = measureAudioDuration) {
+  return withDurations(notes, measure);
+}
+
+/** Notes with each missing length measured; returns `notes` itself when none is missing. */
+export async function withDurations(notes, measure) {
   const missing = (note) => typeof note?.ref === "string" && typeof note.duration !== "number";
   if (!notes.some(missing)) return notes;
   return Promise.all(notes.map(async (note) => {
