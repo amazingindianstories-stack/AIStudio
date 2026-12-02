@@ -18,6 +18,7 @@ from apps.media.keys import media_key_from_ref
 
 logger = logging.getLogger('veevee.portraits')
 WAITING_STATUS = 'PORTRAIT_WAITING'
+SLOT_WAITS = ('portrait_pool_full', 'portrait_paused', 'portrait_evicting')     # outcomes that keep the job in the slot queue
 REJECTED_MESSAGE = ("A face in your references wasn't prepared as a portrait, so it was rejected. "
                     "It is now marked as a portrait - Retry will send it correctly.")
 MESSAGES = {
@@ -69,6 +70,7 @@ def prepare(item, *, storage=None, client=None, now=None):
     from apps.media.storage import get_storage
     storage = storage or get_storage()
     worst = managed_pool.ready(None)
+    slot_wait = False
     videos = video_portraits(item)
     if any(row.status == 'FAILED' for row in videos.values()):
         return managed_pool.failed(managed_pool.PORTRAIT_UNPREPARED + managed_pool.NOT_CHARGED, 'portrait_rejected')
@@ -84,6 +86,7 @@ def prepare(item, *, storage=None, client=None, now=None):
         if outcome.kind == 'failed':
             return outcome
         worst = _reported(worst, outcome)
+        slot_wait = slot_wait or outcome.reason in SLOT_WAITS
     clips = video_clips(item, storage, videos)
     if clips is None:       # the frame extractor is busy: look at the clips again shortly
         return managed_pool.wait('portrait_registering', 2000)
@@ -93,6 +96,8 @@ def prepare(item, *, storage=None, client=None, now=None):
         if outcome.kind == 'failed':
             return outcome
         worst = _reported(worst, outcome)
+        slot_wait = slot_wait or outcome.reason in SLOT_WAITS
+    managed_pool.settle_queue(item.id, slot_wait)
     return worst
 
 
