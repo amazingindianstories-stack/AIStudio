@@ -79,6 +79,7 @@ import {
   MAX_REFERENCE_VIDEOS,
 } from "@/lib/config";
 import { formatAudioSeconds, measureAudioDuration, referenceAudioProblem } from "@/lib/audio-duration";
+import { referenceVideoProblem } from "@/lib/video-duration";
 import { cn, referenceDisplayUrl, thumbUrl } from "@/lib/utils";
 import { capability, isProviderModel } from "@/lib/model-registry";
 
@@ -1914,5 +1915,7 @@ export function referenceSubmissionWarning(state) {
   if (state.audioNotes?.length && !supportsAudio(state.model)) messages.push(`${state.model} does not accept audio references`);
   const audioProblem = state.mode === "video" ? referenceAudioProblem(state.model, state.audioNotes, state.prompt) : null;
   if (audioProblem) messages.push(audioProblem.message.replace(/\.$/, ""));
+  const videoProblem = state.mode === "video" ? referenceVideoProblem(state.model, state.videoNotes, state.prompt) : null;
+  if (videoProblem) messages.push(videoProblem.message.replace(/\.$/, ""));
   return messages.length ? `${messages.join(". ")}. All attachments remain staged; remove extras or choose a compatible model before generating.` : null;
 }

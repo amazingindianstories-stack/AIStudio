@@ -402,3 +402,31 @@ class UploadToolTests(StorageMixin, McpCase):
         error = self.assert_tool_error(self.call(raw, 'generate_video', {**arguments, 'referenceAudioIds': [short['id']], 'wait': False}),
                                        'INVALID_INPUT')
         self.assertIn('audio', error['message'].lower())
+
+    def test_seedance_25_reference_videos_over_the_total_limit_are_refused_before_anything_is_queued(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from apps.mcp_auth import controls
+        if not (shutil.which('ffmpeg') and shutil.which('ffprobe')):
+            self.skipTest('ffmpeg is not installed (the production image has it)')
+        def clip(seconds):
+            with tempfile.NamedTemporaryFile(suffix='.mp4') as out:
+                subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', f'testsrc=duration={seconds}:size=160x90:rate=10',
+                                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', out.name], check=True)
+                return open(out.name, 'rb').read()
+        raw = self.token(cap=5000, auto_approve=100)
+        long, short = (self.ready(self.call(raw, 'upload_reference', {'dataBase64': base64.b64encode(clip(seconds)).decode(), 'contentType': 'video/mp4'}))
+                       for seconds in (20, 12))
+        def submit(ids):
+            quoted = self.call(raw, 'generate_video', {'model': 'seedance-25', 'prompt': 'match the motion', 'draft': True,
+                                                       'referenceVideoIds': ids, 'wait': False})
+            self.assertEqual(quoted.structured_content['outcome'], 'quote_required')
+            return self.call(raw, 'generate_video', quoted.structured_content['next']['arguments'])
+        error = self.assert_tool_error(submit([long['id'], short['id']]), 'INVALID_INPUT')
+        self.assertEqual(error['message'], 'The reference videos add up to 32.0s. Seedance 2.5 accepts at most 30s of reference video in total. '
+                                           'Trim or remove a clip and try again; nothing was queued.')
+        self.assertEqual((Generation.objects.count(), controls.spent_cents(self.user.id)), (0, 0))
+        result = submit([long['id']])
+        self.assertFalse(result.is_error, result.content)
+        self.assertEqual(Generation.objects.get().reference_videos, ['/api/media/' + UploadSession.objects.get(pk=long['id']).key])

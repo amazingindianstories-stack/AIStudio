@@ -134,6 +134,8 @@ def inputs(model):
         if capabilities.get('referenceAudioSeconds'):
             seconds = capabilities['referenceAudioSeconds']
             found['referenceAudioSeconds'] = {'clipMin': seconds['clipMin'], 'clipMax': seconds['clipMax'], 'totalMax': seconds['totalMax']}
+        if capabilities.get('referenceVideoSeconds'):
+            found['referenceVideoSeconds'] = {'totalMax': capabilities['referenceVideoSeconds']['totalMax']}
         found['firstLastFrame'] = bool(capabilities.get('firstLastFrame'))
         for name in ('generateAudio', 'draft', 'bitrateMode', 'mode'):
             if name in chosen:

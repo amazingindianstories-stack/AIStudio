@@ -105,6 +105,12 @@ test("mixed staging uses fifty total objects and model caps warn without discard
     assert.equal(referenceSubmissionWarning({ mode: "image", model, referenceImages: Array(16).fill("image") }), null);
     assert.match(referenceSubmissionWarning({ mode: "image", model, referenceImages: Array(17).fill("image") }), new RegExp(`${model} accepts at most 16 image references`));
   }
+  const clips = (...durations) => durations.map((duration, i) => ({ name: `clip-${i}.mp4`, ref: `/clip-${i}`, duration }));
+  const seedance = { mode: "video", model: "Seedance 2.5", prompt: "@vid1 then @vid2", referenceVideos: ["/clip-0", "/clip-1"] };
+  assert.equal(referenceSubmissionWarning({ ...seedance, videoNotes: clips(15, 15) }), null);
+  assert.equal(referenceSubmissionWarning({ ...seedance, videoNotes: clips(26, 26.04) }),
+    "The reference videos add up to 52.0s. Seedance 2.5 accepts at most 30s of reference video in total. Trim or remove a clip. "
+    + "All attachments remain staged; remove extras or choose a compatible model before generating.");
   assert.equal(uploadContentType({ name: "Finder.JPG", type: "" }), "image/jpeg");
   assert.equal(uploadContentType({ name: "Explorer.MOV", type: "" }), "video/quicktime");
   assert.equal(uploadContentType({ name: "voice.MP3", type: "" }), "audio/mpeg");

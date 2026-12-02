@@ -584,6 +584,38 @@ class EnqueueContractTests(TransactionTestCase):
         self.assertIn('@audio2 is 34.6s long. Seedance 2.5 accepts reference audio clips of 2-30s each and 30s in total',response.json()['error'])
         self.assertEqual(Generation.objects.count(),before)
 
+    def test_reference_videos_over_the_total_limit_are_refused_at_submit_in_every_mode(self):
+        self.cookie()
+        lengths={'/api/media/uploads/video-reference/a':26.0,'/api/media/uploads/video-reference/b':26.041667,
+                 '/api/media/uploads/video-reference/short':12.0}
+        probed=[]
+        def measure(ref,timeout):
+            probed.append(ref)
+            return lengths[ref]
+        before=Generation.objects.count()
+        over=list(lengths)[:2]
+        with patch('apps.generation.services.submission.resolve_submission_references',side_effect=lambda data,user: data), \
+             patch('apps.generation.services.enqueue.measure_reference_video',side_effect=measure), \
+             patch('apps.generation.services.enqueue.save_reference_images') as save:
+            for options in (dict(resolution='480p',draftMode=True,duration=26),dict(resolution='1080p'),dict(resolution='4k'),
+                            dict(resolution='4k',aspectRatio='adaptive',videoTaskMode='extend'),dict(videoTaskMode='edit')):
+                response=self.post('video',dict(prompt='@vid1 then @vid2',model='Seedance 2.5',referenceVideos=over,**options))
+                self.assertEqual(response.status_code,400,(options,response.content))
+                self.assertEqual(response.json(),{'code':'REFERENCE_VIDEO_DURATION','error':'The reference videos add up to 52.0s. '
+                    'Seedance 2.5 accepts at most 30s of reference video in total. Trim or remove a clip and try again; nothing was queued.'})
+            save.assert_not_called()
+            self.assertEqual(Generation.objects.count(),before)
+            # Within the limit (or only the clip the prompt names) the job is queued as before.
+            for prompt,refs in (('shot',[over[0]]),('follow @vid2',[over[0],list(lengths)[2]])):
+                response=self.post('video',dict(prompt=prompt,model='Seedance 2.5',referenceVideos=refs))
+                self.assertEqual(response.status_code,200,response.content)
+            # Seedance 2.0 keeps its own limits: its clips are not probed here.
+            probed.clear()
+            response=self.post('video',dict(prompt='shot',model='Seedance 2.0',referenceVideos=over[:1]))
+            self.assertEqual(response.status_code,200,response.content)
+            self.assertEqual(probed,[])
+        self.assertEqual(Generation.objects.count(),before+3)
+
     def test_draft_finalization_expiry_cloning_and_no_provider_calls(self):
         self.cookie()
         source=self.row(user_id=session_fixtures.UID,bitrate_mode='standard',generate_audio=True,reference_videos=['uploads/native.mov'],seed=81,continuation_frame_url='original-first')

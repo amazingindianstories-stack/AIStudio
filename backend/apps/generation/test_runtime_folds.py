@@ -288,6 +288,99 @@ class SubmitTimeReferenceAudioCheckTests(SimpleTestCase):
             verify_reference_audio_durations(item, measure=lengths.get, budget_seconds=8.0, clock=lambda: 0.0)
 
 
+class SubmitTimeReferenceVideoCheckTests(SimpleTestCase):
+    def check(self, model, *seconds, prompt='shot'):
+        from .services.enqueue import verify_reference_video_durations
+        refs = [f'/api/media/uploads/video-reference/{index}' for index in range(len(seconds))]
+        lengths = dict(zip(refs, seconds))
+        verify_reference_video_durations({'model': model, 'prompt': prompt, 'referenceVideos': refs},
+                                         measure=lambda ref, timeout: lengths[ref])
+
+    def test_combined_length_over_the_limit_is_refused(self):
+        from .services.enqueue import ReferenceVideoRejected
+        # Production, 2026-12-02: two clips of 26.0 s and 26.04 s, the provider's 400 "must be less than or equal to 30.2".
+        with self.assertRaisesRegex(ReferenceVideoRejected, r'^The reference videos add up to 52\.0s\. Seedance 2\.5 accepts at most 30s '
+                                    r'of reference video in total\. Trim or remove a clip and try again; nothing was queued\.$'):
+            self.check('Seedance 2.5', 26.0, 26.041667, prompt='@vid1 then @vid2')
+        with self.assertRaisesRegex(ReferenceVideoRejected, r'^The reference videos add up to 30\.3s\.'):
+            self.check('Seedance 2.5', 10.0, 10.0, 10.3)
+        with self.assertRaisesRegex(ReferenceVideoRejected, r'^The reference videos add up to 31\.0s\.'):
+            self.check('Seedance 2.5', 31.0)
+
+    def test_combined_length_within_the_limit_and_provider_tolerance_passes(self):
+        self.check('Seedance 2.5', 15.0, 15.0)
+        self.check('Seedance 2.5', 30.0)
+        self.check('Seedance 2.5', 20.0, 10.15)
+        self.check('Seedance 2.5', *[3.0] * 10)
+
+    def test_only_the_clips_the_prompt_sends_are_summed(self):
+        from .services.enqueue import ReferenceVideoRejected
+        # The worker sends only the @vidN clips the prompt names (resolve_references).
+        self.check('Seedance 2.5', 26.0, 26.0, prompt='follow @vid2 only')
+        with self.assertRaisesRegex(ReferenceVideoRejected, r'^The reference videos add up to 40\.0s\.'):
+            self.check('Seedance 2.5', 20.0, 5.0, 20.0, prompt='@vid3 cut to @VID1')
+        # A tag beyond the staged clips names none of them, so every clip is sent.
+        with self.assertRaises(ReferenceVideoRejected):
+            self.check('Seedance 2.5', 20.0, 20.0, prompt='@vid9 and @vid1x')
+
+    def test_unmeasurable_clips_refuse_only_when_the_measured_ones_already_pass_the_limit(self):
+        from .services.enqueue import ReferenceVideoRejected
+        self.check('Seedance 2.5', None)
+        self.check('Seedance 2.5', 25.0, None)
+        with self.assertRaisesRegex(ReferenceVideoRejected, r'^The reference videos add up to 32\.0s or more\. '):
+            self.check('Seedance 2.5', None, 16.0, 16.0)
+        with self.assertRaisesRegex(ReferenceVideoRejected, r'^The reference videos add up to 31\.0s or more\. '):
+            self.check('Seedance 2.5', 31.0, None)
+
+    def test_other_models_keep_their_own_limits(self):
+        self.check('Seedance 2.0', 26.0, 26.0)
+        self.check('Seedance 2.0 Mini', 26.0, 26.0)
+        self.check('Higgsfield Seedance 2.0', 60.0)
+        self.check('Seedance 2.5')
+
+    def test_clips_past_the_time_budget_are_left_to_the_provider(self):
+        from .services.enqueue import ReferenceVideoRejected, verify_reference_video_durations
+        refs = [f'/api/media/uploads/video-reference/{index}' for index in range(3)]
+        lengths = dict(zip(refs, (12.0, 12.0, 12.0)))
+        now, timeouts = [0.0], []
+        def slow(ref, timeout):
+            timeouts.append(timeout)
+            now[0] += 2.5  # each probe takes 2.5 s
+            return lengths[ref]
+        item = {'model': 'Seedance 2.5', 'prompt': 'shot', 'referenceVideos': refs}
+        with self.assertLogs('apps.generation.services.enqueue', 'WARNING') as logs:
+            verify_reference_video_durations(item, measure=slow, budget_seconds=4.0, clock=lambda: now[0])
+        self.assertIn('unchecked_from=3', logs.output[0])
+        self.assertEqual(timeouts, [4.0, 1.5], 'a probe never runs past the budget')
+        with self.assertRaisesRegex(ReferenceVideoRejected, r'^The reference videos add up to 36\.0s\.'):
+            verify_reference_video_durations(item, measure=lambda ref, timeout: lengths[ref], budget_seconds=4.0, clock=lambda: 0.0)
+
+
+class ReferenceVideoProbeTests(SimpleTestCase):
+    def test_measures_a_stored_clip_in_place_and_reports_unknown_otherwise(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from django.test import override_settings
+        from apps.media.storage import FileSystemAdapter, StorageService
+        from .services.enqueue import measure_reference_video
+        if not (shutil.which('ffmpeg') and shutil.which('ffprobe')):
+            self.skipTest('ffmpeg is not installed (the production image has it)')
+        with tempfile.TemporaryDirectory() as root:
+            storage = StorageService(FileSystemAdapter(root))
+            with tempfile.NamedTemporaryFile(suffix='.mp4') as clip:
+                subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=duration=3:size=160x90:rate=24',
+                                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', clip.name], check=True)
+                storage.primary.put('uploads/video-reference/clip', open(clip.name, 'rb').read(), 'video/mp4', 'private')
+            storage.primary.put('uploads/video-reference/junk', b'not a video', 'video/mp4', 'private')
+            with override_settings(VEEVEE_MEDIA_STORAGE=storage):
+                self.assertAlmostEqual(measure_reference_video('/api/media/uploads/video-reference/clip'), 3.0, places=1)
+                self.assertIsNone(measure_reference_video('/api/media/uploads/video-reference/junk'))
+                self.assertIsNone(measure_reference_video('/api/media/uploads/video-reference/missing'))
+                self.assertIsNone(measure_reference_video('https://elsewhere.example/clip.mp4'))
+                self.assertIsNone(measure_reference_video('/api/media/exports/archive.zip'))
+
+
 class AudioDurationProbeTests(SimpleTestCase):
     def wav(self, seconds, rate=8000):
         import wave

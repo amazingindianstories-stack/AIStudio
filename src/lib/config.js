@@ -222,6 +222,11 @@ export function referenceAudioLimits(model) {
   return capability(model, "referenceAudioSeconds", null);
 }
 
+/** Provider limit on the combined length of reference clips, or null when unchecked. */
+export function referenceVideoLimits(model) {
+  return capability(model, "referenceVideoSeconds", null);
+}
+
 /** Direct BytePlus Seedance render-quality controls. These are explicit
  * capabilities so similarly named Higgsfield compatibility models never
  * inherit request fields their MCP does not expose. */

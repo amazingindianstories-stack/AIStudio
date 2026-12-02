@@ -274,6 +274,7 @@ export const MODEL_REGISTRY = [
       videoReference: true,
       audio: true,
       referenceAudioSeconds: { clipMin: 2, clipMax: 30, totalMax: 30 },
+      referenceVideoSeconds: { totalMax: 30 },
       draft: true,
       bitrate: true,
       editExtend: true,

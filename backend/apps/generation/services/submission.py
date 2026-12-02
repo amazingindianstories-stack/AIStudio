@@ -129,6 +129,8 @@ def submit_generation(actor, kind, body, *, idempotency_key=None, origin=None, a
         raise Refused(400, {'error': str(error), 'code': 'PORTRAIT_UNAVAILABLE', 'referenceIndex': error.reference_index}) from None
     except enqueue.ReferenceAudioRejected as error:
         raise Refused(400, {'error': str(error), 'code': 'REFERENCE_AUDIO_DURATION', 'audioIndex': error.audio_index}) from None
+    except enqueue.ReferenceVideoRejected as error:
+        raise Refused(400, {'error': str(error), 'code': 'REFERENCE_VIDEO_DURATION'}) from None
     except enqueue.ReferenceImageRejected as error:
         raise Refused(400, {'error': str(error), 'code': 'REFERENCE_IMAGE_SIZE', 'referenceIndex': error.reference_index}) from None
     except enqueue.InvalidRequest as error:
