@@ -14,6 +14,40 @@ preview build first. Production only receives a release after it has passed ther
 
 Legend: PASS · FAIL · NOT VERIFIED · PENDING (not started) · BLOCKED (needs owner approval)
 
+## Not deployed yet - ByteDance pricing reconciliation (branch `fm/veevee-bytedance-pricing-audit`)
+
+The 2026-12-03 cross-check against the BytePlus bill export and price pages fixed how ByteDance jobs are costed. The
+design is in `../architecture/pricing.md`. The changes:
+
+- ByteDance rates are now a dated table, `provider_rates`.
+- Users are charged the provider cost plus a per-model margin, currently 0%.
+- Every job records how certain its billing is.
+- A scheduler pass settles unconfirmed Seedance failures from ModelArk's task records.
+- Deleted jobs keep their cost.
+
+Notable corrections:
+
+- Seedance 2.5 1080p is priced at $11.70/$7.00 per million tokens. It had been priced at the 720p rates.
+- Seedance 2.0 is priced by tokens, with no audio surcharge.
+- Seedance 2.0 Mini runs as `dreamina-seedance-2-0-mini-260615`.
+- Seedream 5.5 outputs are priced by pixel tier.
+- Failed jobs that BytePlus did not bill are recorded at $0.
+
+Migrations `admin_dashboard.0004` and `generation.0015` are additive. They are safe with old and new code running side
+by side.
+
+Release order:
+
+1. Run the migrations.
+2. Deploy api, generation, scheduler, mcp and agent.
+3. Deploy the frontend.
+4. Run `manage.py reconcile_generation_costs` as a dry run, and have the owner review the summary.
+5. Run it with `--apply`.
+
+Correction to the 2026-10-28 release entry below: production api and generation run with `VEEVEE_OMNIHUMAN=1`. OmniHuman
+cost now comes from the rate table at 7 cents per output second, the BytePlus list price
+(https://www.byteplus.com/en/product/OmniHuman). No admin price row is needed.
+
 ## Not deployed yet - missing-media marker (branch `fm/veevee-missing-sept-media`)
 
 `generations.media_missing_at` (migration `generation.0014`, additive), the "File missing" card tile and the
@@ -351,7 +385,8 @@ The pasted BytePlus IAM pair was replaced. The new pair answered a read-only `Li
 is now in all three Railway holders (`GOAL4_PREVIEW_PORTRAIT_CONFIGURATION` on api, generation and scheduler) and the two
 legacy Vercel Production variables, and in the owner's private env file. **The old pair still works and must be deleted
 in the BytePlus IAM console by its owner.** OmniHuman stays OFF: `VEEVEE_OMNIHUMAN` is unset on api and generation and no
-per-second price was set.
+per-second price was set. (Superseded: production now has `VEEVEE_OMNIHUMAN=1`; see the pricing reconciliation entry
+above.)
 
 ### Memory (MiB, current / peak / limit)
 

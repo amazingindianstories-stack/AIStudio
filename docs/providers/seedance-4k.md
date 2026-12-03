@@ -43,16 +43,14 @@ with video input. The documented estimate is
 A five-second 16:9 output without video input is about $4.568, rounded up to
 457 cents for enqueue. Unknown/adaptive ratios reserve the largest documented
 pixel count; video input reserves thirty input seconds. The video-input estimate
-is also at least the same output's no-video-input estimate. Estimates read the
-same configured 4K price rows as reconciliation, falling back to the published
-rates. MCP bookings hold the stored 4K estimate and the paid guard uses the
-same conservative estimate; the limited paid guard retains its
-existing doubled reservation and minimum hold.
+is also at least the same output's no-video-input estimate. Estimates and
+reconciliation read the same dated 4K rows of the provider rate table
+(`docs/architecture/pricing.md`). The limited paid guard retains its existing
+doubled reservation and minimum hold over that estimate.
 
-Final billing uses provider-reported total tokens at the resolution-specific
-rate, with separate configurable 4K price rows and published fallback rates for
-workers that have not read newly added default rows. Lower-resolution pricing
-is unchanged. Estimates are not a guarantee or maximum provider invoice.
+Final billing uses the provider-reported completion tokens at the 4K rate in
+force when the job was sent. Estimates are not a guarantee or maximum provider
+invoice.
 
 The provider's video-input minimum-consumption floors are linked through a
 login-protected Lark table and were **not verified**. No floor values are

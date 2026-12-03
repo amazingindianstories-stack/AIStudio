@@ -117,7 +117,7 @@ def prepare_upscale(principal, arguments):
             values[name] = values[name].lower()
     body = {'model': model['name'], media: url, 'params': params, **location(values)}
     site = site_origin()
-    cost = submission.quote_upscale(principal.user, body, origin=site)['costCents']
+    cost = submission.quote_upscale(principal.user, body, origin=site)['priceCents']
 
     def submit(user, request, *, idempotency_key, origin, admit):
         # ``origin`` here is the row's agent origin; the site origin is the one source URL base the web accepts.
@@ -129,7 +129,7 @@ def prepare_upscale(principal, arguments):
 def prepare_finalize(principal, arguments):
     identifier = arguments['id'].lower()
     price = submission.quote_finalize(principal.user, identifier, resolution=arguments.get('resolution', '1080p'))
-    cost = controls.booked_cents(price['model'], price['costCents'], price['duration'], price['resolution'], price['referenceVideos'])
+    cost = price['priceCents']
     summary = ', '.join(part for part in (f"{price['model']} final", f"{price['duration']} s" if price['duration'] else None,
                                           price['resolution']) if part)
     if price['model'] == controls.SEEDANCE_25:

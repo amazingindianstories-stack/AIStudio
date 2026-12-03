@@ -89,9 +89,8 @@ test("every model in the picker resolves without throwing", () => {
 
 test("the native BytePlus video models accept audio references", () => {
   // "Seedance 2.0" and "Seedance 2.5" (both BytePlus direct). The BytePlus
-  // mini SKU exists in the provider (pickModel routes mini/fast to
-  // SEEDANCE_MODEL_FAST) and has a pricing row, but it has never been added to
-  // MODELS. If a native mini is ever added to the picker this assertion should
+  // mini SKU (dreamina-seedance-2-0-mini-260615) is registered and priced, but it
+  // has never been added to MODELS. If a native mini is ever added to the picker this assertion should
   // be updated, not deleted.
   const capable = MODELS.filter((m) => supportsAudio(m.name)).map((m) => m.name);
   assert.deepEqual(capable, ["Seedance 2.0", "Seedance 2.5", "OmniHuman 2.0"]);

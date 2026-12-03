@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from PIL import Image
 
+from apps.admin_dashboard.models import ProviderRate
 from apps.generation import failure_copy
 from apps.generation.providers import omnihuman as api
 from apps.generation.services import enqueue, poller, video_execution, paid_guard
@@ -244,9 +245,12 @@ class OmniHumanProtocolTests(TransactionTestCase):
         for alias in ('omnihuman-2', ' omnihuman 2.0 '):
             with self.subTest(alias=alias), override_settings(VEEVEE_OMNIHUMAN=True), patch.object(enqueue, 'prompt_limit', return_value=30000):
                 self.assertEqual(enqueue.video_input({'model': alias, 'referenceAudios': ['audio']})['model'], 'OmniHuman 2.0')
-        with self.assertRaisesMessage(ValueError, 'pricing is not configured'):
+        # 300 s at the BytePlus list price in the provider rate table, 7 cents a second; a pricing row no longer prices it.
+        self.assertEqual(compute_cost(item, []), 2100)
+        self.assertEqual(compute_cost(item, [{'model': 'OmniHuman 2.0', 'unit': 'per_second', 'unitCostCents': 12}]), 2100)
+        ProviderRate.objects.filter(provider_model='realman_avatar_picture_omni20_cv').delete()
+        with self.assertRaisesMessage(ValueError, 'OmniHuman 2.0 has no provider rate'):
             compute_cost(item, [])
-        self.assertEqual(compute_cost(item, [{'model': 'OmniHuman 2.0', 'unit': 'per_second', 'unitCostCents': 12}]), 3600)
 
 
 class OmniHumanLifecycleTests(TransactionTestCase):
@@ -406,6 +410,7 @@ class OmniHumanApiTests(TransactionTestCase):
         storage = StorageService(MemoryAdapter())
         storage.primary.put('assets/image.png', image(), 'image/png', 'private')
         storage.primary.put('assets/voice.wav', audio(300), 'audio/wav', 'private')
+        # The old pricing row no longer prices OmniHuman; the provider rate (7 cents a second) does.
         Pricing.objects.update_or_create(model='OmniHuman 2.0', defaults={'unit_cost_cents': 12, 'unit': 'per_second'})
         payload = {'model': 'OmniHuman 2.0', 'prompt': '', 'referenceImages': ['/api/media/assets/image.png'],
             'referenceAudios': ['/api/media/assets/voice.wav']}
@@ -414,7 +419,7 @@ class OmniHumanApiTests(TransactionTestCase):
             result = self.client.post('/api/generate/video', payload, content_type='application/json')
             self.assertEqual(result.status_code, 200, result.content)
             row = Generation.objects.get(id=result.json()['id'])
-            self.assertEqual((row.status, row.duration, row.cost_cents), ('queued', 300, 3600))
+            self.assertEqual((row.status, row.duration, row.cost_cents), ('queued', 300, 2100))
             self.assertEqual((row.reference_images, row.reference_audios), (payload['referenceImages'], payload['referenceAudios']))
             for changed, phrase in [({'referenceAudios': []}, 'one valid image'), ({'referenceImages': []}, 'one valid image'),
                 ({'firstFrame': '/api/media/assets/image.png'}, 'frames'), ({'videoTaskMode': 'edit'}, 'Edit'),

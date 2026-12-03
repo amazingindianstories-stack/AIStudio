@@ -19,6 +19,7 @@ from apps.library.services import idempotency
 from apps.media.images import save_reference_images
 from apps.media.storage import get_storage, MediaTooLargeError
 from apps.media.uploads import UploadError
+from ..cost_basis import user_price
 from ..model_registry import model_definition
 from ..models import Generation
 from ..references import resolve_submission_references, InvalidReference
@@ -102,7 +103,7 @@ def quote_generation(actor, kind, body):
         raise invalid(error) from None
     except Exception:
         raise Refused(500, {'error': 'Failed to price the generation request.'}) from None
-    return {'kind': kind, 'model': item['model'], 'costCents': cost}
+    return {'kind': kind, 'model': item['model'], 'costCents': cost, 'priceCents': user_price(item['model'], cost)}
 
 
 class AdmissionRefused(Exception):
@@ -206,7 +207,8 @@ def quote_finalize(actor, source_generation_id, *, resolution='1080p'):
         raise invalid(error) from None
     except Exception:
         raise Refused(500, {'error': 'Failed to price the final render.'}) from None
-    return {'kind': 'video', 'model': item['model'], 'costCents': item['costCents'], 'duration': item.get('duration'),
+    return {'kind': 'video', 'model': item['model'], 'costCents': item['costCents'], 'priceCents': user_price(item['model'], item['costCents']),
+            'duration': item.get('duration'),
             'resolution': item['resolution'], 'referenceVideos': item.get('referenceVideos')}
 
 
@@ -288,11 +290,13 @@ def quote_upscale(actor, body, *, origin):
             model, params = validated['model'], validated['params']
             meta = inspect_video_source('/api/media/' + video_source_key(data['video']), actor_id=actor.id)
             validate_prores_size(model, params, meta)
-            return {'kind': 'video', 'model': model, 'costCents': video_upscale_cost(model, params, meta, read_pricing())}
+            cost = video_upscale_cost(model, params, meta, read_pricing())
+            return {'kind': 'video', 'model': model, 'costCents': cost, 'priceCents': user_price(model, cost)}
         validated = validate_upscale_request(data)
         enqueue.refuse_unavailable(validated['model'], 'upscale')
         validate_source(data['image'], origin)
-        return {'kind': 'image', 'model': validated['model'], 'costCents': image_upscale_cost(validated['model'])}
+        cost = image_upscale_cost(validated['model'])
+        return {'kind': 'image', 'model': validated['model'], 'costCents': cost, 'priceCents': user_price(validated['model'], cost)}
     except UploadError as error:
         raise Refused(error.status, {'error': error.code}) from None
     except (ValueError, InvalidReference) as error:

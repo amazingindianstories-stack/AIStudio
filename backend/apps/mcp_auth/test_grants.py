@@ -13,6 +13,17 @@ class NewTableGrantTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         final = executor.loader.graph.leaf_nodes()
         previous = [node for node in final if node[0] not in ('mcp_auth', 'canvas')] + [('canvas', '0005_boardactivity'), ('mcp_auth', None)]
+        self.assert_granted(previous, final, TABLES)
+
+    def test_runtime_roles_can_use_the_rate_price_and_cost_record_tables(self):
+        executor = MigrationExecutor(connection)
+        final = executor.loader.graph.leaf_nodes()
+        previous = [node for node in final if node[0] not in ('admin_dashboard', 'generation')] + [
+            ('admin_dashboard', '0003_railway_v2_pricing'), ('generation', '0014_generation_media_missing_at')]
+        self.assert_granted(previous, final, ['provider_rates', 'price_policies', 'deleted_generation_costs', 'generation_cost_adjustments'])
+
+    def assert_granted(self, previous, final, tables):
+        executor = MigrationExecutor(connection)
         created = []
         try:
             executor.migrate(previous)
@@ -23,11 +34,11 @@ class NewTableGrantTests(TransactionTestCase):
             MigrationExecutor(connection).migrate(final)
             with connection.cursor() as cursor:
                 for role in ROLES:
-                    for table in TABLES:
+                    for table in tables:
                         for privilege in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'):
                             cursor.execute('SELECT has_table_privilege(%s, %s, %s)', [role, table, privilege])
                             self.assertTrue(cursor.fetchone()[0], f'{role} lacks {privilege} on {table}')
-                for table in TABLES:
+                for table in tables:
                     cursor.execute('SELECT has_table_privilege(%s, %s, %s), has_table_privilege(%s, %s, %s)',
                                    [HISTORY_ROLE, table, 'SELECT', HISTORY_ROLE, table, 'INSERT'])
                     self.assertEqual(cursor.fetchone(), (True, False), table)

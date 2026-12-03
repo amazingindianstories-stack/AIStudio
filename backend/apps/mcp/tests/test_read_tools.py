@@ -114,11 +114,12 @@ class ListModelsTests(Library):
         models = self.models()
         self.assertEqual(models['nano-banana-2-1']['price']['examples'],
                          [{'resolution': '1K', 'cents': 4}, {'resolution': '2K', 'cents': 6}, {'resolution': '4K', 'cents': 12}])
-        # Seedance 2.5 lists what agents are quoted: at least the current token estimate, not the web placeholder ($0.98).
-        self.assertEqual([example['cents'] for example in models['seedance-25']['price']['examples']], [53, 147, 506, 457])
+        # Seedance 2.5 lists its token estimate at each resolution's largest size (the ratio is not chosen yet).
+        self.assertEqual([example['cents'] for example in models['seedance-25']['price']['examples']], [54, 117, 287, 457])
         self.assertEqual(models['seedance-25']['price']['examples'][2],
-                         {'resolution': '1080p', 'durationSeconds': 5, 'generateAudio': True, 'cents': 506})
-        self.assertIn('Not priced yet', models['omnihuman-2']['price']['note'])
+                         {'resolution': '1080p', 'durationSeconds': 5, 'generateAudio': True, 'cents': 287})
+        # OmniHuman prices from the provider rate table (7 cents a second), so it is priced without an admin row.
+        self.assertEqual(models['omnihuman-2']['price']['note'], 'Duration is the audio length, rounded up.')
         Pricing.objects.filter(model='Nano Banana 2.1').update(unit_cost_cents=10)
         self.assertEqual(self.models()['nano-banana-2-1']['price']['examples'][0], {'resolution': '1K', 'cents': 10})
 

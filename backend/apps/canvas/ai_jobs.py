@@ -20,6 +20,7 @@ import re
 import uuid
 
 from apps.common.leases import now_ms
+from apps.generation.cost_basis import user_price
 from apps.generation.model_registry import capability
 from apps.generation.models import Generation
 from apps.generation.serialization import generation_item
@@ -163,7 +164,9 @@ def quote(actor, board, body):
         result = text_submission.quote_text(actor, values['format'], text_turns(values, parent, generation), values['processing'], prompt=values['prompt'])
     else:
         result = submission.quote_generation(actor, 'image', image_body(board, values, generation))
-    return {'format': values['format'], 'processing': values['processing'], 'model': result['model'], 'costCents': result['costCents']}
+    # Board AI is quoted and capped at the user price (text jobs are priced at their cost).
+    return {'format': values['format'], 'processing': values['processing'], 'model': result['model'],
+            'costCents': result.get('priceCents', result['costCents'])}
 
 
 def receipt_key(raw, actor):
@@ -189,7 +192,7 @@ def submit(actor, board, body, idempotency_key):
             ai_allowance.lock(actor.id)
             if not switches.enabled(actor.id, switches.AI):
                 raise JobError(403, 'Create with AI is turned off. Ask an admin to turn it on.', 'AI_DISABLED')
-            state = ai_allowance.exceeded(actor.id, item.get('costCents'))
+            state = ai_allowance.exceeded(actor.id, user_price(item['model'], item.get('costCents')))
             if state:
                 raise JobError(429, 'You have used this month\'s Create with AI allowance. It resets on the first of next month, or ask an admin to raise it.',
                                'AI_ALLOWANCE_REACHED')

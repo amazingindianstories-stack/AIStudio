@@ -9,6 +9,7 @@ from uuid import uuid4
 from django.db import transaction, OperationalError, InterfaceError
 
 from apps.common.leases import now_ms
+from apps.generation import cost_basis, provider_cost
 from apps.generation.model_registry import capability
 from apps.generation.models import Generation
 from apps.generation.realtime import publish_best_effort
@@ -203,7 +204,7 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
                 timestamp = now_ms()
                 try:
                     failed = _fenced_update(expected, owner, {'status': 'failed', 'error': image_execution.TASK_ABANDONED,
-                        'provider_status': 'TASK_ABANDONED', 'poll_error_count': deferrals,
+                        'provider_status': 'TASK_ABANDONED', 'poll_error_count': deferrals, 'cost_basis': cost_basis.BILLING_UNCONFIRMED,
                         'completed_at': timestamp, 'updated_at': timestamp})
                 except LeaseLost:
                     return {'kind': 'raced'}
@@ -240,6 +241,7 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
             responses = [*responses, {'uncertainSubmission': True, 'errorType': type(error).__name__, 'recordedAt': now_ms()}]
         if responses:
             failure['provider_responses'] = responses
+        failure.update(failure_cost(item, error, signal, terminal=terminal))
         try:
             failed = _fenced_update(expected, owner, failure)
         except LeaseLost:
@@ -402,6 +404,30 @@ def provider_responses(error, item):
     # Adapters do not know the registry name; the admin view filters and groups by it.
     return [{**value, 'model': item.model} if provider_errors.is_record(value) and not value.get('model') else value
             for value in responses]
+
+
+def failure_cost(item, error, signal, *, terminal):
+    """The cost fields of a job that failed before a provider task was accepted (apps.generation.cost_basis).
+
+    An error that knows what the provider billed carries it (``error.billing``: Seedream after its response). Nothing
+    reached a provider: free. A submission that may have been accepted keeps its estimate as billing_unconfirmed.
+    A ByteDance request ModelArk refused outright (a 4xx other than 408), or that never went on the wire, is free;
+    any other ByteDance failure after a request went out is unconfirmed. Other providers keep their estimate.
+    """
+    billing = getattr(error, 'billing', None)
+    if isinstance(billing, dict):
+        return billing
+    free = {'cost_cents': 0, 'cost_basis': cost_basis.NOT_BILLED}
+    if isinstance(error, QueueExecutionCancelledError) and not signal.request_started:
+        return free
+    if not terminal and submission_uncertain(error):
+        return {'cost_basis': cost_basis.BILLING_UNCONFIRMED}
+    if not provider_cost.priced(item.model):
+        return {}
+    status = getattr(error, 'status', None)
+    if (type(status) is int and 400 <= status < 500 and status != 408) or not signal.request_started:
+        return free
+    return {'cost_basis': cost_basis.BILLING_UNCONFIRMED}
 
 
 def submission_uncertain(error):

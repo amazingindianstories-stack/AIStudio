@@ -146,17 +146,23 @@ def _dollars(cents):
 def _window_resume(excess_cents, *, user_id=None, grant_id=None, now):
     """Earliest epoch ms at which the trailing window has shed ``excess_cents``, from the oldest counted rows, and at the
     latest once every row has aged out; None when the window holds no rows."""
-    from apps.generation.models import Generation
+    from apps.generation import cost_basis
+    from apps.generation.models import DeletedGenerationCost, Generation
     from apps.mcp_auth import controls, policy
-    rows = Generation.objects.filter(created_via__in=policy.AGENT_ORIGINS, created_at__gt=now - policy.DAY_MS)
     usage = AgentLlmUsage.objects.filter(created_at__gt=now - policy.DAY_MS)
     if user_id is not None:
-        rows, usage = rows.filter(user_id=user_id), usage.filter(user_id=user_id)
+        usage = usage.filter(user_id=user_id)
     if grant_id is not None:
-        rows, usage = rows.filter(mcp_token_id=grant_id), usage.filter(grant_id=grant_id)
-    events = [(created, controls.counted_cents(model, status, basis, cost, duration, resolution, videos))
-              for created, model, status, basis, cost, duration, resolution, videos in rows.values_list(
-                  'created_at', 'model', 'status', 'cost_basis', 'cost_cents', 'duration', 'resolution', 'reference_videos')]
+        usage = usage.filter(grant_id=grant_id)
+    events = []
+    for model in (Generation, DeletedGenerationCost):
+        rows = model.objects.filter(created_via__in=policy.AGENT_ORIGINS, created_at__gt=now - policy.DAY_MS)
+        if user_id is not None:
+            rows = rows.filter(user_id=user_id)
+        if grant_id is not None:
+            rows = rows.filter(mcp_token_id=grant_id)
+        events += [(created, controls.counted_cents(basis, price)) for created, basis, price in
+                   rows.annotate(price=cost_basis.PRICE).values_list('created_at', 'cost_basis', 'price')]
     events += [(created, micro / MICROCENTS_PER_CENT) for created, micro in usage.values_list('created_at', 'cost_microcents')]
     freed = 0
     for created, cents in sorted(events):

@@ -7,3 +7,6 @@ if os.environ.get('MIGRATION_TEST_ISOLATED') != '1' or DATABASES['default']['HOS
 ALLOWED_HOSTS = ['localhost', '127.0.0.1', 'testserver']
 
 SESSION_COOKIE_SECURE = False
+
+# A flushed test database gets the launch provider rates back (testsupport/runner.py).
+TEST_RUNNER = 'testsupport.runner.Runner'

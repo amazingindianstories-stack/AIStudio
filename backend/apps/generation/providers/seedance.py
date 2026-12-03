@@ -223,9 +223,11 @@ def normalize_video_task_payload(payload=None):
         # The task's own failure (code, message, task id) for the row's provider_responses and the user's message.
         result['providerError'] = provider_errors.capture('seedance',phase='task',body=json.dumps(source,default=str),
             task_id=source.get('id') if isinstance(source.get('id'),str) else None)
-    tokens = (source.get('usage') or {}).get('total_tokens')
-    if type(tokens) in (int,float) and math.isfinite(tokens):
-        result['totalTokens'] = tokens
+    usage = source.get('usage') if isinstance(source.get('usage'),dict) else {}
+    for target,field in (('totalTokens','total_tokens'),('completionTokens','completion_tokens')):
+        tokens = usage.get(field)
+        if type(tokens) in (int,float) and math.isfinite(tokens):
+            result[target] = tokens
     for target,first,second in [('providerCreatedAt','created_at','createdAt'),('providerUpdatedAt','updated_at','updatedAt'),('providerStatus','status','state')]:
         value = source.get(first) if source.get(first) is not None else source.get(second)
         if value is not None:

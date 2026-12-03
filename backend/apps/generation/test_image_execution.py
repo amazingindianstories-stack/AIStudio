@@ -5,14 +5,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from django.test import SimpleTestCase
+from django.test import TestCase
 from PIL import Image
 
 from apps.generation.services.image_execution import Dependencies, execute_image, bounded_best_of, TASK_WAIT_MS
 from apps.integrations.errors import MediaTooLargeError
 from apps.integrations.remote import IMAGE_RESULT_MAX_BYTES
 from apps.integrations.transport import ProviderError
-from apps.generation.services.deadline import Cancellation, QueueExecutionDeadlineError
+from apps.generation.services.deadline import QueueExecutionDeadlineError
 from apps.media.storage import MemoryAdapter, StorageService
 
 
@@ -34,11 +34,13 @@ class Signal:
         self.waits.append(ms)
 
 
-class ImageExecutionTests(SimpleTestCase):
+class ImageExecutionTests(TestCase):
+    """A TestCase: ByteDance jobs are priced from the provider rate table."""
     def setUp(self):
         self.item = SimpleNamespace(id='fixture', model='Nano Banana Pro', prompt='Original prompt',
             aspect_ratio='1:1', resolution='2K', reference_images=[], seed=10, draft_task_id=None,
-            cost_cents=5, cost_basis='estimated', project_id=None, user_id=None, task_id=None)
+            cost_cents=5, cost_basis='estimated', project_id=None, user_id=None, task_id=None,
+            created_at=1, submitted_at=None)
         self.signal = Signal()
         self.adapter = MemoryAdapter()
         self.storage = StorageService(self.adapter)
@@ -162,8 +164,8 @@ class ImageExecutionTests(SimpleTestCase):
         self.deps.seedream_resolve = Mock(return_value={'prompt':'sticker','references':['stored-original']})
         self.deps.seedream_prepare = Mock(return_value={'urls':['signed-original'], 'stable':['one','two','three']})
         self.deps.seedream_generate = Mock(return_value=png(size=(2000,1600)))
-        # $0.02 output + 3 x $0.008 input = 4.4 cents
-        self.assertEqual(self.execute()['cost_cents'], 4)
+        # A 3.2-megapixel output at $0.035 + 3 x $0.008 input = 5.9 cents
+        self.assertEqual(self.execute()['cost_cents'], 6)
         sent = self.deps.seedream_generate.call_args.args[0]
         self.assertEqual((sent['model'], sent['background'], sent['references']), ('Seedream 5.5', 'transparent', ['signed-original']))
         self.assertEqual(self.deps.seedream_resolve.call_args.args[3], 'Seedream 5.5')

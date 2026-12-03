@@ -333,43 +333,45 @@ class PaidToolTests(StorageMixin, McpCase):
         raw = self.token(cap=5000, auto_approve=100)
         first = self.generate({'model': 'seedance-25', 'prompt': 'river at dawn'}, tool='generate_video', raw=raw).structured_content
         quote = first['quote']
-        # Seedance 2.5 is quoted at its current token estimate ($5.06 for 5 s at 1080p), not the web placeholder, so the
+        # Seedance 2.5 is quoted at its token estimate ($2.85 for 5 s of 1920x1080 at 1080p's rate), at or above $1, so the
         # user confirms it whatever the auto-approve amount.
-        self.assertEqual((first['outcome'], quote['costCents'], quote['requiresUserConfirmation']), ('quote_required', 506, True))
+        self.assertEqual((first['outcome'], quote['costCents'], quote['requiresUserConfirmation']), ('quote_required', 285, True))
         self.assertEqual(quote['summary'], 'Seedance 2.5, 5 s, 1080p, 16:9, audio on (estimate; the final cost is reconciled from provider tokens)')
         row = self.submitted(self.call(raw, 'generate_video', first['next']['arguments']))
         self.assertEqual((row.model, row.resolution, row.duration, row.aspect_ratio, row.generate_audio, row.draft_mode, row.bitrate_mode),
                          ('Seedance 2.5', '1080p', 5, '16:9', True, False, 'high'))
-        self.assertEqual((row.cost_cents, controls.booked_cents('Seedance 2.5', row.cost_cents, 5, '1080p', None)), (98, 506))
-        self.assertEqual(self.call(raw, 'get_account').structured_content['spend']['tokenTodayCents'], 506)
-        self.assertEqual(self.audits()[-1]['costCents'], 506)
-        # The row keeps the web estimate; bookedCents is what get_account counts, and the note says why they differ.
+        # The row records the quoted estimate, and get_account counts it until the provider-reported cost replaces it.
+        self.assertEqual((row.cost_cents, row.price_cents), (285, 285))
+        self.assertEqual(self.call(raw, 'get_account').structured_content['spend']['tokenTodayCents'], 285)
+        self.assertEqual(self.audits()[-1]['costCents'], 285)
         cost = lambda: self.call(raw, 'get_generation', {'id': str(row.id)}).structured_content['generation']['cost']
-        self.assertEqual(cost(), {'cents': 98, 'display': '$0.98', 'basis': 'estimated', 'bookedCents': 506,
-                                  'note': 'Billed from provider tokens when it finishes; counted at $5.06 until then.'})
+        self.assertEqual(cost(), {'cents': 285, 'display': '$2.85', 'basis': 'estimated', 'bookedCents': 285,
+                                  'note': 'Billed from provider tokens when it finishes; counted at $2.85 until then.'})
         draft = self.submitted(self.generate({'model': 'seedance-25', 'prompt': 'river at dusk', 'draft': True}, tool='generate_video', raw=raw))
         self.assertEqual((draft.resolution, draft.draft_mode), ('480p', True))
-        self.assertEqual(controls.booked_cents('Seedance 2.5', draft.cost_cents, 5, '480p', None), 53)
-        self.assertEqual(controls.spent_cents(self.user.id), 506 + 53)
+        self.assertEqual(draft.cost_cents, 52)
+        self.assertEqual(controls.spent_cents(self.user.id), 285 + 52)
         Generation.objects.filter(pk=row.pk).update(status='succeeded', cost_basis='reconciled', cost_cents=462)
-        self.assertEqual(controls.spent_cents(self.user.id), 462 + 53)
+        self.assertEqual(controls.spent_cents(self.user.id), 462 + 52)
         self.assertEqual(cost(), {'cents': 462, 'display': '$4.62', 'basis': 'reconciled', 'bookedCents': 462})
         Generation.objects.filter(pk=draft.pk).update(status='cancelled', cost_basis='cancelled_billing_unconfirmed')
         self.assertEqual(controls.spent_cents(self.user.id), 462 + draft.cost_cents)
         Generation.objects.filter(pk=draft.pk).update(cost_basis='cancelled_before_submission')
         self.assertEqual(controls.spent_cents(self.user.id), 462)
         cancelled = self.call(raw, 'get_generation', {'id': str(draft.id)}).structured_content['generation']['cost']
-        self.assertEqual((cancelled['bookedCents'], 'note' in cancelled), (0, False))
+        self.assertEqual((cancelled['bookedCents'], cancelled['note']), (0, 'Not billed: the provider charged nothing for this job.'))
 
-    def test_the_default_token_cap_holds_one_seedance_final(self):
+    def test_the_default_token_cap_holds_three_seedance_finals(self):
         raw = self.token()                                   # $10 a day
         def final(prompt, key):
             quoted = self.generate({'model': 'seedance-25', 'prompt': prompt, 'idempotencyKey': key}, tool='generate_video', raw=raw)
             return self.call(raw, 'generate_video', quoted.structured_content['next']['arguments'])
-        self.submitted(final('tide', 'tide-0001'))
-        error = self.assert_tool_error(final('surf', 'surf-0001'), 'BUDGET_EXCEEDED')
-        self.assertIn('This $5.06 job would pass', error['message'])
-        self.assertEqual(Generation.objects.count(), 1)
+        for prompt in ('tide', 'surf', 'swell'):
+            self.submitted(final(prompt, f'{prompt}-0001'))
+            Generation.objects.update(status='succeeded')    # finished jobs still count; only the cap is under test
+        error = self.assert_tool_error(final('wave', 'wave-0001'), 'BUDGET_EXCEEDED')
+        self.assertIn('This $2.85 job would pass', error['message'])
+        self.assertEqual(Generation.objects.count(), 3)
 
     def test_confirmation_wins_over_auto_approve(self):
         Pricing.objects.bulk_create([Pricing(model='Nano Banana 2.1', unit_cost_cents=100, unit='per_image', notes='')], ignore_conflicts=True)

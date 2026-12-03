@@ -1,9 +1,7 @@
-import base64
 from concurrent.futures import ThreadPoolExecutor
 import io
 import threading
 from unittest.mock import patch
-from uuid import uuid4
 
 from django.db import connections, OperationalError
 from django.test import TransactionTestCase
@@ -34,7 +32,7 @@ class PollerTests(TransactionTestCase):
 
     def job(self, **values):
         return Generation.objects.create(**{'kind': 'video', 'status': 'running', 'model': 'Seedance 2.5',
-            'prompt': 'isolated fixture', 'aspect_ratio': '16:9', 'task_id': 'task-original',
+            'prompt': 'isolated fixture', 'aspect_ratio': '16:9', 'resolution': '720p', 'task_id': 'task-original',
             'cost_cents': 40, 'created_at': 100, 'updated_at': 200, **values})
 
     def deps(self, **values):
@@ -46,7 +44,6 @@ class PollerTests(TransactionTestCase):
         calls = []
         deps = self.deps(get_video=lambda *args, **kwargs: {'status': 'succeeded', 'videoUrl': 'https://fixture.invalid/original.mov',
                 'outputFormat': 'mov', 'totalTokens': 100000, 'created_at': 2, 'updated_at': 3},
-            pricing=lambda: [{'model': 'Seedance 2.5 · per-token (video input)', 'unitCostCents': 640}],
             save_url=lambda *args: calls.append(args) or {'url': '/api/media/generations/master.mov', 'aspectRatio': '21:9'})
         outcome = poller.advance(item, dependencies=deps)
         self.assertEqual(outcome['kind'], 'succeeded')
@@ -141,14 +138,13 @@ class PollerTests(TransactionTestCase):
                    'second': {'status': 'succeeded', 'videoUrl': 'https://fixture.invalid/two.mov', 'outputFormat': 'mov', 'totalTokens': 50000}}
         deps = self.deps(get_video=lambda task, **kwargs: outputs[task], read_reference=lambda ref: {'data': 'face'},
             extract_frame=lambda url: {'data': url}, judge_identity=lambda reference, frame, signal: 95 if 'two' in frame['data'] else 70,
-            pricing=lambda: [{'model': 'Seedance 2.5 · per-token', 'unitCostCents': 640}],
             save_url=lambda *args: {'url': '/api/media/generations/winner.mov'})
         outcome = poller.advance(item, dependencies=deps)
         self.assertEqual(outcome['kind'], 'succeeded')
         current = outcome['item']
         self.assertEqual((current.task_id, current.candidate_task_ids), ('second', None))
-        # Both rendered candidates were billed: 100000 + 50000 tokens at 640 per 100000.
-        self.assertEqual((current.cost_cents, current.cost_basis), (96, 'reconciled'))
+        # Both rendered candidates were billed: 100000 + 50000 tokens at 720p's 1070 cents per million, 160.5 half up.
+        self.assertEqual((current.cost_cents, current.cost_basis), (161, 'reconciled'))
 
     def test_fenced_concurrent_completion_has_single_winner(self):
         item = self.job()

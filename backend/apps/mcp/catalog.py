@@ -17,7 +17,8 @@ from apps.generation.providers.magnific import (ENGINES, PRESETS, TOPAZ_INTERPOL
                                                 VIDEO_OUTPUT_FORMATS, VIDEO_PARAMS, VIDEO_RESOLUTIONS)
 from apps.generation.services.cancellation import ADAPTERS
 from apps.generation.services.pricing import compute_cost, read_pricing
-from apps.mcp_auth.controls import booked_cents
+from apps.generation import provider_cost
+from apps.generation.cost_basis import user_price
 from .shapes import dollars
 
 TOOLS = {'image': 'generate_image', 'video': 'generate_video', 'upscale': 'upscale_media'}
@@ -153,31 +154,36 @@ def rate(model, pricing):
 
 
 def price(model, pricing):
-    """The live price: the stored rate plus worked examples priced like the web's estimate."""
-    row = rate(model, pricing)
+    """The live price: the stored rate plus worked examples priced like the web's estimate, at the user price. ByteDance
+    models price from the provider rate table (several rates each), so they show no single unit rate."""
+    priced = provider_cost.priced(model['name'])
+    row = None if priced else rate(model, pricing)
     capabilities = model.get('capabilities', {})
     found = {'unit': row['unit'] if row else None, 'unitCents': row['unitCostCents'] if row else None, 'examples': [], 'note': None}
+
+    def cents(**values):
+        return user_price(model['name'], compute_cost({'model': model['name'], **values}, pricing))
     try:
         if model['kind'] == 'image':
             for resolution in capabilities.get('resolutions') or []:
-                found['examples'].append({'resolution': resolution, 'cents': compute_cost({'model': model['name'], 'resolution': resolution,
-                                                                                           'aspectRatio': '1:1'}, pricing)})
+                found['examples'].append({'resolution': resolution, 'cents': cents(resolution=resolution, aspectRatio='1:1')})
             found['note'] = ('Estimated at 1:1 and high quality, scaled by the exact size\'s pixels over 1024x1024 and by quality; '
                              'the provider-reported token cost replaces it when the image finishes.'
                              if capabilities.get('imageSizes') else
+                             'Charged per generated image at its size\'s pixel tier, plus input images; the provider-reported '
+                             'usage replaces the estimate when the image finishes.'
+                             if priced else
                              'Charged per finished image; best-of face mode multiplies by its candidates.')
         elif model['kind'] == 'video':
             chosen = defaults(model)
             seconds = chosen['durationSeconds'] or 10
             for resolution in capabilities.get('resolutions') or []:
-                cents = booked_cents(model['name'], compute_cost({'model': model['name'], 'resolution': resolution, 'duration': seconds,
-                                                                  'generateAudio': chosen.get('generateAudio', False)}, pricing),
-                                     seconds, resolution)
                 found['examples'].append({'resolution': resolution, 'durationSeconds': seconds,
-                                          'generateAudio': bool(chosen.get('generateAudio')), 'cents': cents})
+                                          'generateAudio': bool(chosen.get('generateAudio')),
+                                          'cents': cents(resolution=resolution, duration=seconds, generateAudio=chosen.get('generateAudio', False))})
             found['note'] = ('Duration is the audio length, rounded up.' if capabilities.get('inputDrivenVideo') else
                              'The estimate is booked when the job starts; the provider-reported cost replaces it when it finishes.'
-                             if model.get('usageCost') else 'Priced per second of output.')
+                             if provider_cost.reconciles_from_tokens(model['name']) else 'Priced per second of output.')
         elif capabilities.get('upscaleMedia') == 'video':
             found['note'] = 'Priced per 1000 output frames at 2K (720p and 1K x0.78, 4K x1.33); the quote prices your clip.'
         else:

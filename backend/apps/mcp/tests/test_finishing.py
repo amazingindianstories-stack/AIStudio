@@ -263,7 +263,7 @@ class FinalizeToolTests(StorageMixin, McpCase):
             source = self.draft()
             quoted = self.finalize({'id': str(source.id)}, raw=raw, mode=era).structured_content
             quote = quoted['quote']
-            self.assertEqual((quoted['outcome'], quote['costCents'], quote['requiresUserConfirmation']), ('quote_required', 506, True))
+            self.assertEqual((quoted['outcome'], quote['costCents'], quote['requiresUserConfirmation']), ('quote_required', 287, True))
             self.assertEqual(quote['summary'], 'Seedance 2.5 final, 5 s, 1080p (estimate; the final cost is reconciled from provider tokens)')
             self.assertEqual(quoted['next']['arguments'], {'id': str(source.id), 'wait': False, 'quoteToken': quote['token'],
                                                            'confirmedByUser': True})
@@ -276,10 +276,11 @@ class FinalizeToolTests(StorageMixin, McpCase):
             self.assertEqual((final.source_generation_id, final.draft_task_id, final.resolution, final.draft_mode, final.duration, final.user_id),
                              (source.id, 'draft-task', '1080p', False, 5, self.user.id))
             self.assertEqual((final.created_via, final.mcp_token_id), ('mcp', principal.token_id))
-            self.assertEqual(controls.booked_cents('Seedance 2.5', final.cost_cents, 5, '1080p', None), 506)
+            # A final takes the draft's ratio as ModelArk picks it, so it holds the largest 1080p size: 2206x946.
+            self.assertEqual((final.cost_cents, final.price_cents), (287, 287))
             self.assertEqual(result.structured_content['generation']['related']['draftId'], str(source.id))
         audit = ActivityLog.objects.filter(action='mcp_tool_call').order_by('-created_at').first().detail
-        self.assertEqual((audit['tool'], audit['costCents'], audit['generationId']), ('finalize_draft', 506, str(final.id)))
+        self.assertEqual((audit['tool'], audit['costCents'], audit['generationId']), ('finalize_draft', 287, str(final.id)))
         self.assertTrue(audit['quoteId'])
 
     def test_an_in_flight_final_is_reused_and_charges_nothing(self):
@@ -292,7 +293,7 @@ class FinalizeToolTests(StorageMixin, McpCase):
         self.assertEqual(repeat['generation']['id'], first['generation']['id'])
         self.assertEqual(Generation.objects.filter(source_generation_id=source.id).count(), 1)
         # Only the one final is booked against the token: the reuse admitted and charged nothing.
-        self.assertEqual(controls.spent_cents(self.user.id, token_id=authenticate_bearer(raw).token_id), 506)
+        self.assertEqual(controls.spent_cents(self.user.id, token_id=authenticate_bearer(raw).token_id), 287)
 
     def test_web_texts_budget_and_replay(self):
         for fields, code, text in (({'draft_mode': False}, 'INVALID_INPUT', 'This generation is not a draft.'),
@@ -302,7 +303,7 @@ class FinalizeToolTests(StorageMixin, McpCase):
                 self.assertEqual(self.assert_tool_error(self.finalize({'id': str(self.draft(**fields).id)}), code)['message'], text)
         self.assertEqual(self.assert_tool_error(self.finalize({'id': str(uuid.uuid4())}), 'NOT_FOUND')['message'], 'Source generation not found.')
         source = self.draft()
-        poor = self.token(cap=500)
+        poor = self.token(cap=200)
         quoted = self.finalize({'id': str(source.id)}, raw=poor).structured_content
         self.assert_tool_error(self.call(poor, 'finalize_draft', quoted['next']['arguments']), 'BUDGET_EXCEEDED')
         self.assertFalse(Generation.objects.filter(source_generation_id=source.id).exists())

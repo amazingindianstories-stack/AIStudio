@@ -72,10 +72,10 @@ class AdminToolTests(McpCase):
                         model='Seedance 2.5', kind='video', user_id=self.admin.id)
         self.generation(cost_cents=500, status='running', created_via='mcp', mcp_client_id=claude.id, model='Seedance 2.5',
                         kind='video')
-        self.generation(cost_cents=30, status='failed')
+        self.generation(cost_cents=30, status='failed', cost_basis='billing_unconfirmed')            # may have been billed
         self.generation(age_ms=8 * DAY, cost_cents=999)                                              # outside 7 days
-        totals = {'count': 5, 'costCents': 200, 'reconciledCostCents': 160, 'estimatedCostCents': 40, 'activeCount': 1,
-                  'mcpCount': 3, 'mcpCostCents': 100, 'mcpBookedCents': 600}
+        totals = {'count': 5, 'costCents': 200, 'reconciledCostCents': 160, 'estimatedCostCents': 40, 'unconfirmedCostCents': 30,
+                  'priceCents': 200, 'activeCount': 1, 'mcpCount': 3, 'mcpCostCents': 100, 'mcpBookedCents': 600}
         clock = patch.object(tool, 'now_ms', return_value=self.now)
         clock.start()
         self.addCleanup(clock.stop)
@@ -88,9 +88,11 @@ class AdminToolTests(McpCase):
             self.assertEqual(body['since'], iso(self.now - 7 * DAY))
             self.assertEqual(body['rows'], [
                 {'key': 'Nano Banana 2.1', 'label': 'Nano Banana 2.1', 'count': 3, 'costCents': 140, 'reconciledCostCents': 100,
-                 'estimatedCostCents': 40, 'activeCount': 0, 'mcpCount': 1, 'mcpCostCents': 40, 'mcpBookedCents': 40},
+                 'estimatedCostCents': 40, 'unconfirmedCostCents': 30, 'priceCents': 140, 'activeCount': 0, 'mcpCount': 1,
+                 'mcpCostCents': 40, 'mcpBookedCents': 40},
                 {'key': 'Seedance 2.5', 'label': 'Seedance 2.5', 'count': 2, 'costCents': 60, 'reconciledCostCents': 60,
-                 'estimatedCostCents': 0, 'activeCount': 1, 'mcpCount': 2, 'mcpCostCents': 60, 'mcpBookedCents': 560}])
+                 'estimatedCostCents': 0, 'unconfirmedCostCents': 0, 'priceCents': 60, 'activeCount': 1, 'mcpCount': 2,
+                 'mcpCostCents': 60, 'mcpBookedCents': 560}])
             self.assertIn('$2.00', result.content[0].text)
         users = self.call(self.raw, 'admin_spend_report', {'groupBy': 'user'}).structured_content
         self.assertEqual([(row['key'], row['label'], row['count'], row['costCents']) for row in users['rows']],
@@ -127,9 +129,7 @@ class AdminToolTests(McpCase):
         AgentLlmUsage.objects.create(user_id=self.user.id, grant_id=None, run_id=None, model='m', purpose='loop', prompt_tokens=1,
                                      cached_tokens=0, output_tokens=1, thoughts_tokens=0, tool_prompt_tokens=0, total_tokens=2,
                                      cost_microcents=40_000_000, created_at=self.now - 1)                    # Agents tab model cost
-        booked = controls.booked_cents('Seedance 2.5', 590, 30, '1080p')
-        self.assertGreater(booked, 590)
-        expected = 25 + 14 + 7 + booked + 3
+        expected = 25 + 14 + 7 + 590 + 3   # a queued job counts at the price it was quoted (its token estimate)
         for module in (tool, controls):
             clock = patch.object(module, 'now_ms', return_value=self.now)
             clock.start()

@@ -10,18 +10,33 @@ from apps.authentication.models import User
 from apps.common.leases import now_ms
 from apps.canvas.serialization import JS_WHITESPACE, js_json
 from apps.canvas.views import reply, failure, truthy
+from apps.generation import cost_basis
 from apps.generation.history_parameters import decode_cursor, UUID_TEXT
 from .admin_api import node_route, admin_gate, number, text, safe_user
 from .models import Pricing, AppSetting, UserLimit
-from .default_pricing import DEFAULT_PRICING
+from .default_pricing import DEFAULT_PRICING, SUPERSEDED
 from .views import LIMITS, USER_LIMITS, parse
 
 MAX_CSV_ROWS = 20000
 ACTIVITY_CSV_BATCH = 500
-COST = """count(*)::int AS count,
- coalesce(sum(case when status='succeeded' then cost_cents else 0 end),0)::int AS cost,
- coalesce(sum(case when status='succeeded' and cost_basis='reconciled' then cost_cents else 0 end),0)::int AS reconciled,
- coalesce(sum(case when status='succeeded' and cost_basis<>'reconciled' then cost_cents else 0 end),0)::int AS estimated"""
+# Provider spend: every succeeded job the provider billed, plus failed or cancelled jobs it billed anyway (reconciled
+# or billed_failed; apps.generation.cost_basis). Jobs that may have been billed are summed apart as unconfirmed, and
+# price is what users were charged for the billed jobs (cost plus margin).
+BILLED = ("(status='succeeded' AND cost_basis NOT IN ('not_billed','cancelled_before_submission','billing_unconfirmed',"
+          "'cancelled_billing_unconfirmed')) OR cost_basis IN ('reconciled','billed_failed')")
+UNCONFIRMED = "cost_basis IN ('billing_unconfirmed','cancelled_billing_unconfirmed')"
+COST = f"""count(*)::int AS count,
+ coalesce(sum(cost_cents) FILTER (WHERE {BILLED}),0)::int AS cost,
+ coalesce(sum(cost_cents) FILTER (WHERE ({BILLED}) AND cost_basis IN ('reconciled','billed_failed')),0)::int AS reconciled,
+ coalesce(sum(cost_cents) FILTER (WHERE ({BILLED}) AND cost_basis NOT IN ('reconciled','billed_failed')),0)::int AS estimated,
+ coalesce(sum(cost_cents) FILTER (WHERE {UNCONFIRMED}),0)::int AS unconfirmed,
+ coalesce(sum(coalesce(price_cents,cost_cents)) FILTER (WHERE {BILLED}),0)::int AS price"""
+
+
+def cost_fields(totals):
+    return {'costCents': totals.get('cost', 0), 'reconciledCostCents': totals.get('reconciled', 0),
+            'estimatedCostCents': totals.get('estimated', 0), 'unconfirmedCostCents': totals.get('unconfirmed', 0),
+            'priceCents': totals.get('price', 0)}
 
 
 def query(sql, parameters=()):
@@ -100,10 +115,14 @@ def board_statistics():
 
 def statistics():
     totals = query('SELECT ' + COST + ' FROM generations')[0]
+    deleted = query('SELECT ' + COST + ' FROM deleted_generation_costs')[0]
     kinds = {row['name']: row['value'] for row in query('SELECT kind AS name,count(*)::int AS value FROM generations GROUP BY kind')}
     models = query('SELECT model AS name,count(*)::int AS value FROM generations GROUP BY model ORDER BY count(*) DESC')
     days = query("SELECT to_char(to_timestamp(created_at/1000.0) at time zone 'utc','YYYY-MM-DD') AS day,count(*)::int AS count FROM generations WHERE created_at >= %s GROUP BY 1 ORDER BY 1 ASC", [now_ms() - 90*86400000])
     return {'totalGenerations': totals['count'], 'totalCostCents': totals['cost'], 'reconciledCostCents': totals['reconciled'], 'estimatedCostCents': totals['estimated'],
+            'unconfirmedCostCents': totals['unconfirmed'], 'totalPriceCents': totals['price'],
+            # Deleted jobs keep their cost (deleted_generation_costs) so spend still matches the provider invoice.
+            'deletedGenerations': deleted['count'], 'deletedCostCents': deleted['cost'],
             'byKind': [{'name': kind, 'value': kinds.get(kind, 0)} for kind in ('image', 'video')], 'byModel': models, 'overTime': days, 'boards': board_statistics(), 'models': [row['name'] for row in models]}
 
 
@@ -144,9 +163,13 @@ def dashboard(request):
             totals = per_user.get(str(user.id), {})
             users.append({**safe_user(user), 'limits': overrides.get(str(user.id), {}), 'genCount': totals.get('count', 0),
                           'agentAccess': {'enabled': str(user.id) in agents['enabled'], 'activeGrants': agents['grants'].get(str(user.id), 0)},
-                          'costCents': totals.get('cost', 0), 'reconciledCostCents': totals.get('reconciled', 0), 'estimatedCostCents': totals.get('estimated', 0)})
+                          **cost_fields(totals)})
         users.sort(key=lambda row: -row['costCents'])
-        return reply(request, {'users': users, 'stats': statistics(), 'pricing': price_rows(), 'limits': limits, 'operations': operations()})
+        from .rates import provider_rate_rows, price_policy_rows
+        # ByteDance rows from before the provider rate table stay readable, marked superseded (default_pricing.SUPERSEDED).
+        pricing = [{**row, 'superseded': row['model'] in SUPERSEDED} for row in price_rows()]
+        return reply(request, {'users': users, 'stats': statistics(), 'pricing': pricing, 'providerRates': provider_rate_rows(),
+                               'pricePolicies': price_policy_rows(), 'limits': limits, 'operations': operations()})
     except Exception: return failure()
 
 
@@ -238,19 +261,21 @@ def log_rows(params, *, export=False):
     raw_limit = number(first(params, 'limit'))
     limit = MAX_CSV_ROWS if export else min(max(raw_limit if raw_limit and not math.isnan(raw_limit) else 100, 1), 200)
     prompt = 'prompt' if export else 'left(prompt,300) AS prompt,length(prompt)>300 AS prompt_truncated'
-    rows = query('SELECT id,kind,model,status,cost_cents,cost_basis,user_id,' + prompt + ',flagged,flagged_at,flag_reason,judge_score,created_at FROM generations' + where(page_clauses) + ' ORDER BY created_at DESC,id DESC LIMIT %s::text::bigint', page_values + [text(limit if export else limit+1)])
+    rows = query('SELECT id,kind,model,status,cost_cents,coalesce(price_cents,cost_cents) AS price_cents,cost_basis,user_id,' + prompt + ',flagged,flagged_at,flag_reason,judge_score,created_at FROM generations' + where(page_clauses) + ' ORDER BY created_at DESC,id DESC LIMIT %s::text::bigint', page_values + [text(limit if export else limit+1)])
     more = not export and len(rows) > limit
     page = rows[:int(limit)] if more else rows
     output = []
     for row in page:
         item = {'id': str(row['id']), 'kind': row['kind'], 'model': row['model'], 'status': row['status'], 'costCents': row['cost_cents'] or 0,
-                'costBasis': 'reconciled' if row['cost_basis'] == 'reconciled' else 'estimated', 'userId': str(row['user_id']) if row['user_id'] else None,
+                'priceCents': row['price_cents'] or 0,
+                'costBasis': row['cost_basis'] if row['cost_basis'] in cost_basis.ALL else cost_basis.ESTIMATED, 'userId': str(row['user_id']) if row['user_id'] else None,
                 'prompt': row['prompt'], 'flagged': row['flagged'], 'flaggedAt': row['flagged_at'], 'flagReason': row['flag_reason'], 'judgeScore': json_value(row['judge_score']), 'createdAt': row['created_at']}
         if not export: item['promptTruncated'] = row['prompt_truncated']
         output.append(item)
     if export: return output
     totals = query('SELECT ' + COST + ' FROM generations' + where(clauses), values)[0]
     return {'rows': output, 'total': totals['count'], 'totalCostCents': totals['cost'], 'reconciledCostCents': totals['reconciled'], 'estimatedCostCents': totals['estimated'],
+            'unconfirmedCostCents': totals['unconfirmed'], 'totalPriceCents': totals['price'],
             'nextCursor': f"{page[-1]['created_at']}.{page[-1]['id']}" if more and page else None}
 
 
@@ -261,10 +286,10 @@ def iso_time(milliseconds):
 def csv_response(params):
     rows = log_rows(params, export=True)
     emails = {str(user.id): user.email for user in User.objects.all()}
-    header = ['time', 'user', 'kind', 'model', 'status', 'cost_cents', 'cost_basis', 'flagged', 'flagged_at', 'flag_reason', 'judge_score', 'prompt']
+    header = ['time', 'user', 'kind', 'model', 'status', 'cost_cents', 'price_cents', 'cost_basis', 'flagged', 'flagged_at', 'flag_reason', 'judge_score', 'prompt']
     lines = [header]
     for row in rows:
-        lines.append([iso_time(row['createdAt']), emails.get(row['userId'], ''), row['kind'], row['model'], row['status'], text(row['costCents']), row['costBasis'], text(row['flagged']),
+        lines.append([iso_time(row['createdAt']), emails.get(row['userId'], ''), row['kind'], row['model'], row['status'], text(row['costCents']), text(row['priceCents']), row['costBasis'], text(row['flagged']),
                       iso_time(row['flaggedAt']) if row['flaggedAt'] else '', row['flagReason'] or '', js_json(row['judgeScore']) if truthy(row['judgeScore']) else '', row['prompt']])
     # csv.writer with CRLF ensures lone CR gets quoted; strip row delimiters only.
     encoded = []

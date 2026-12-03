@@ -17,6 +17,7 @@ import uuid
 from django.db import models
 
 from apps.common.leases import now_ms
+from apps.generation.cost_basis import user_price
 from apps.generation.models import Generation
 from apps.generation.services import text_submission
 from apps.generation.services.submission import AdmissionRefused
@@ -493,7 +494,7 @@ def submit_job(actor, board, name, prompt, idempotency_key, *, request, build, c
         created = {}
 
         def admit(item):
-            require_credits(actor, item['costCents'])
+            require_credits(actor, user_price(item['model'], item['costCents']))
             now = now_ms()
             created['job'] = BoardAiJob.objects.create(id=uuid.uuid4(), board=board, user_id=actor.id, format=name, prompt=prompt[:MAX_MESSAGE],
                                                        generation_id=item['id'], chat=chat, created_at=now, updated_at=now)

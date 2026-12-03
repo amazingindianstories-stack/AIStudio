@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from apps.common.leases import now_ms
+from apps.generation import cost_basis, provider_cost
 from apps.generation.model_registry import model_definition, capability
 from apps.generation.prompting.assembler import assemble_prompt
 from apps.generation.prompting import image_prep, face_judge
@@ -16,7 +17,7 @@ from apps.generation.providers import gemini, kling, openai_image, seedream, hig
 from apps.media.persistence import measure_generated_media
 from apps.integrations.remote import IMAGE_RESULT_MAX_BYTES, get_media_fetcher
 from apps.media.storage import get_storage
-from .pricing import read_pricing, compute_cost, kling_units_to_cents, openai_token_cost
+from .pricing import read_pricing, compute_cost, job_time, kling_units_to_cents, openai_token_cost
 from .seedream_references import prepare_seedream_references
 
 
@@ -27,6 +28,19 @@ TASK_GIVE_UP_MS = 2 * 60 * 60 * 1000
 TASK_MAX_DEFERRALS = 12
 TASK_ABANDONED = ('The provider did not finish this image within 2 hours, so it was stopped. It may still finish '
                   'there; nothing was resubmitted.')
+
+
+def seedream_billing(item, usage):
+    """The cost fields of a Seedream job that failed after ModelArk answered: billed_failed at the reported usage; free
+    when nothing was generated and the inputs cost nothing; otherwise unconfirmed (with the inputs' cost when known)."""
+    cost = provider_cost.seedream_usage_cost(item.model, usage, at=job_time(item))
+    if cost is None:
+        return {'cost_basis': cost_basis.BILLING_UNCONFIRMED, 'provider_usage': usage}
+    if usage['generatedImages'] == 0:
+        if cost == 0:
+            return {'cost_cents': 0, 'cost_basis': cost_basis.NOT_BILLED, 'provider_usage': usage}
+        return {'cost_cents': cost, 'cost_basis': cost_basis.BILLING_UNCONFIRMED, 'provider_usage': usage}
+    return {'cost_cents': cost, 'cost_basis': cost_basis.BILLED_FAILED, 'provider_usage': usage}
 
 
 def task_pending():
@@ -142,7 +156,7 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
     seed = item.seed
     if seed is None and capability(model, 'seed') and not getattr(item, 'draft_task_id', None):
         seed = deps.random_seed()
-    layers = None
+    layers = usage = None
     cost, basis, judge_score = item.cost_cents or 0, 'reconciled' if item.cost_basis == 'reconciled' else 'estimated', None
     metadata = {'kind': 'image', 'model': model, 'requestedAspectRatio': ratio,
                 'supportedRatios': capability(model, 'aspectRatios', None)}
@@ -189,21 +203,32 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
         assembled = deps.seedream_resolve(prompt, assets(), references, model)
         prepared = deps.seedream_prepare(assembled['references'], identifier, signal=signal, user_id=item.user_id)
         options = getattr(item, 'submission_input', None) or {}
-        data = deps.seedream_generate({'prompt': assembled['prompt'], 'aspectRatio': ratio, 'model': model,
-            'resolution': resolution, 'references': prepared['urls'], 'layers': options.get('layers'),
-            'background': options.get('background')}, signal=signal, env=env)
-        layered = isinstance(data, dict)
-        saved = save(data['base'] if layered else data, 'png')
-        if not saved.get('width') or not saved.get('height'):
-            raise ValueError('Seedream output dimensions could not be read.')
-        if layered:
-            layers = store_layers(deps, identifier, data['layers'], signal)
-        pricing = deps.pricing if deps.pricing is not None else deps.read_pricing()
-        cost = compute_cost({'model': model, 'width': saved['width'], 'height': saved['height'],
-            'referenceCount': len(prepared['stable']),
-            'submissionInput': {'layers': options['layers']} if layered else None,
-            'outputImages': 1 + len(data['layers']) if layered else None}, pricing)
-        basis = 'estimated'
+        reported = {}
+        try:
+            data = deps.seedream_generate({'prompt': assembled['prompt'], 'aspectRatio': ratio, 'model': model,
+                'resolution': resolution, 'references': prepared['urls'], 'layers': options.get('layers'),
+                'background': options.get('background'), 'onUsage': reported.update}, signal=signal, env=env)
+            layered = isinstance(data, dict)
+            saved = save(data['base'] if layered else data, 'png')
+            if not saved.get('width') or not saved.get('height'):
+                raise ValueError('Seedream output dimensions could not be read.')
+            if layered:
+                layers = store_layers(deps, identifier, data['layers'], signal)
+        except Exception as error:
+            if reported:
+                # The call returned, so it is billed for what it generated however this job ends.
+                error.billing = seedream_billing(item, reported)
+            raise
+        reconciled = provider_cost.seedream_usage_cost(model, reported, at=job_time(item)) if reported else None
+        if reconciled is not None:
+            cost, basis, usage = reconciled, cost_basis.RECONCILED, reported
+        else:
+            pricing = deps.pricing if deps.pricing is not None else deps.read_pricing()
+            cost = compute_cost({'model': model, 'width': saved['width'], 'height': saved['height'],
+                'referenceCount': len(prepared['stable']),
+                'submissionInput': {'layers': options['layers']} if layered else None,
+                'outputImages': 1 + len(data['layers']) if layered else None}, pricing, at=job_time(item))
+            basis = cost_basis.ESTIMATED
     elif provider == 'higgsfield':
         task_id = item.task_id
         if not task_id:
@@ -300,4 +325,4 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
     signal.check()
     return {'status': 'succeeded', 'url': saved['url'], 'aspect_ratio': saved['aspectRatio'],
             'cost_cents': cost, 'cost_basis': basis, 'seed': seed, 'judge_score': judge_score, 'updated_at': deps.now(),
-            **({'layers': layers} if layers is not None else {})}
+            **({'layers': layers} if layers is not None else {}), **({'provider_usage': usage} if usage else {})}

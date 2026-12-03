@@ -11,10 +11,10 @@ A paid tool submits like this, so the checks and the row share one transaction a
         controls.admit_paid_submission(principal, cost_cents)    # raises BudgetExceeded / RateLimited / ConcurrencyLimit
         generation = submit(..., **principal.origin_fields())
 
-Spend is the sum over agent-created rows in the trailing 24 hours of each row's cost (reconciled when known,
-otherwise the estimate). Rows cancelled before submission cost nothing; rows whose billing is unconfirmed
-count. Amounts are estimator cents. A Seedance 2.5 job is priced and booked at the higher of its web estimate and the
-paid guard's current token estimate (``booked_cents``) until its provider-reported cost replaces it.
+Spend is the sum over agent-created rows in the trailing 24 hours of each row's user price (its provider cost plus the
+model's margin; apps.generation.cost_basis), reconciled when the provider reported usage, otherwise the estimate.
+Rows the provider certainly did not bill (``cost_basis.FREE``) cost nothing; rows whose billing is unconfirmed, and
+rows deleted since (their tombstones), count. Amounts are estimator cents.
 """
 import math
 from contextlib import contextmanager
@@ -24,10 +24,11 @@ from django.db import connection
 from django.db.models import Sum
 
 from apps.common.leases import now_ms
+from apps.generation import cost_basis
 from . import policy
 
 ACTIVE_STATUSES = ('queued', 'running')
-FREE_COST_BASIS = 'cancelled_before_submission'
+FREE_COST_BASIS = cost_basis.FREE
 SEEDANCE_25 = 'Seedance 2.5'
 
 
@@ -101,57 +102,42 @@ def check_credits(principal, kind, *, now=None):
     return result
 
 
-def booked_cents(model, cost_cents, duration=None, resolution=None, reference_videos=None):
-    """What an agent job costs before it reconciles: Seedance 2.5 books at least its current token estimate.
-
-    The web estimate for Seedance 2.5 is a placeholder well below what the provider bills, so agents are quoted, confirmed
-    and capped on the token estimate (not the paid guard's doubled reservation, which would refuse every 1080p clip).
-    """
-    from apps.generation.services.paid_guard import seedance_token_estimate
-    cost = cost_cents or 0
-    if model != SEEDANCE_25 or type(duration) is not int or resolution not in ('480p', '720p', '1080p'):
-        return cost
-    return max(cost, math.ceil(seedance_token_estimate(duration, resolution, bool(reference_videos))))
-
-
-def counted_cents(model, status, cost_basis, cost_cents, duration=None, resolution=None, reference_videos=None):
-    """What one agent-created row adds to ``spent_cents`` now: nothing if cancelled before submission, the booked amount
-    while an estimated job is active, otherwise its stored cost."""
-    if cost_basis == FREE_COST_BASIS:
-        return 0
-    if status in ACTIVE_STATUSES and cost_basis == 'estimated':
-        return booked_cents(model, cost_cents, duration, resolution, reference_videos)
-    return cost_cents or 0
+def counted_cents(cost_basis_value, price_cents):
+    """What one agent-created row adds to ``spent_cents``: nothing if the provider certainly did not bill it,
+    otherwise its user price."""
+    return 0 if cost_basis_value in FREE_COST_BASIS else price_cents or 0
 
 
 def _generation_cents(rows):
-    total = rows.aggregate(total=Sum('cost_cents'))['total'] or 0
-    booked = rows.filter(model=SEEDANCE_25, status__in=ACTIVE_STATUSES, cost_basis='estimated').values_list(
-        'cost_cents', 'duration', 'resolution', 'reference_videos')
-    return total + sum(booked_cents(SEEDANCE_25, cost, duration, resolution, videos) - (cost or 0)
-                       for cost, duration, resolution, videos in booked)
+    return rows.exclude(cost_basis__in=FREE_COST_BASIS).aggregate(total=Sum(cost_basis.PRICE))['total'] or 0
+
+
+def _agent_rows(model, now):
+    return model.objects.filter(created_via__in=policy.AGENT_ORIGINS, created_at__gt=now - policy.DAY_MS)
 
 
 def spent_cents(user_id, *, token_id=None, now=None):
-    """Generation spend plus, for a user (or an Agents tab grant), the agent's model token cost in the trailing day."""
+    """Generation spend plus, for a user (or an Agents tab grant), the agent's model token cost in the trailing day.
+    A deleted job keeps counting through its tombstone."""
     from apps.agents.limits import llm_spend_cents
     from apps.agents.models import AgentGrant
-    from apps.generation.models import Generation
+    from apps.generation.models import DeletedGenerationCost, Generation
     now = now_ms() if now is None else now
-    rows = Generation.objects.filter(created_via__in=policy.AGENT_ORIGINS, created_at__gt=now - policy.DAY_MS).exclude(cost_basis=FREE_COST_BASIS)
+    rows, deleted = _agent_rows(Generation, now), _agent_rows(DeletedGenerationCost, now)
     if token_id is None:
-        return _generation_cents(rows.filter(user_id=user_id)) + llm_spend_cents(user_id=user_id, now=now)
-    spent = _generation_cents(rows.filter(mcp_token_id=token_id))
+        return (_generation_cents(rows.filter(user_id=user_id)) + _generation_cents(deleted.filter(user_id=user_id))
+                + llm_spend_cents(user_id=user_id, now=now))
+    spent = _generation_cents(rows.filter(mcp_token_id=token_id)) + _generation_cents(deleted.filter(mcp_token_id=token_id))
     return spent + (llm_spend_cents(grant_id=token_id, now=now) if AgentGrant.objects.filter(pk=token_id).exists() else 0)
 
 
 def global_spent_cents(*, now=None):
     """Every user's agent spend in the trailing day: agent-origin generations plus all model token cost."""
     from apps.agents.limits import llm_spend_cents
-    from apps.generation.models import Generation
+    from apps.generation.models import DeletedGenerationCost, Generation
     now = now_ms() if now is None else now
-    rows = Generation.objects.filter(created_via__in=policy.AGENT_ORIGINS, created_at__gt=now - policy.DAY_MS).exclude(cost_basis=FREE_COST_BASIS)
-    return _generation_cents(rows) + llm_spend_cents(now=now)
+    return (_generation_cents(_agent_rows(Generation, now)) + _generation_cents(_agent_rows(DeletedGenerationCost, now))
+            + llm_spend_cents(now=now))
 
 
 def active_jobs(user_id):

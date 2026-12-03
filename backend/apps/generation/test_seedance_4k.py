@@ -1,18 +1,25 @@
 """Opt-in 4K across admission, native provider requests and usage reconciliation."""
 import math
-from unittest.mock import Mock, patch
-from django.test import SimpleTestCase, TransactionTestCase
+from decimal import Decimal
+from fractions import Fraction
+from unittest.mock import Mock
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from apps.admin_dashboard import tests as fixtures
+from apps.admin_dashboard.models import ProviderRate
 from apps.authentication.models import User
 from apps.generation.models import Generation
+from apps.generation.provider_cost import seedance_cost, seedance_estimate
 from apps.generation.providers.seedance import video_task_payload, final_video_task_payload, create_video_task, SeedanceError
-from apps.generation.seedance_specs import SIZES_4K, estimate_4k
+from apps.generation.seedance_specs import SIZES_4K
 from apps.generation.services import enqueue, submission
-from apps.generation.services.pricing import compute_cost, seedance_token_cost
+from apps.generation.services.pricing import compute_cost
 from apps.generation.services.paid_guard import seedance_token_estimate, seedance_reservation_cents
-from apps.mcp_auth.controls import booked_cents
 from apps.mcp import catalog
 from apps.mcp.tools.generate import video_schema
+
+
+def estimate_4k(seconds, video, ratio=None, at=None):
+    return seedance_estimate('Seedance 2.5', resolution='4k', duration=seconds, ratio=ratio, video_input=video, at=at)
 
 
 class FourKContractTests(SimpleTestCase):
@@ -23,7 +30,6 @@ class FourKContractTests(SimpleTestCase):
                                            'ratio': ratio, 'duration': 30, 'generateAudio': True}, {})
                 self.assertEqual((body['resolution'], body['ratio'], body['duration'], body['output_format'], body['bitrate_mode']),
                                  ('4k', ratio, 30, 'mov', 'high'))
-                self.assertEqual(estimate_4k(5, False, ratio), math.ceil(width * height * 24 * 5 / 1024 * 470 / 1e6))
 
     def test_edit_extend_frames_and_final_do_not_downgrade(self):
         for mode in ('edit', 'extend'):
@@ -47,33 +53,44 @@ class FourKContractTests(SimpleTestCase):
                                   transport=transport, env={'ARK_API_KEY': 'mock'})
         transport.request.assert_not_called()
 
-    @patch('apps.generation.services.pricing.read_pricing', Mock(return_value=[]))
+
+
+class FourKPricingTests(TestCase):
+    def test_every_ratio_estimates_its_own_native_size_rounded_up(self):
+        for ratio, (width, height) in SIZES_4K.items():
+            with self.subTest(ratio=ratio):
+                self.assertEqual(estimate_4k(5, False, ratio), math.ceil(Fraction(width * height * 24 * 5, 1024) * 470 / 1_000_000))
+
     def test_estimates_holds_and_final_usage_use_4k_rates(self):
         for seconds in (4, 5, 30):
             for video in (False, True):
-                cost = estimate_4k(seconds, video)
-                self.assertEqual(seedance_token_estimate(seconds, '4k', video), cost)
-                self.assertEqual(booked_cents('Seedance 2.5', cost, seconds, '4k', ['clip'] if video else None), cost)
-                self.assertEqual(seedance_reservation_cents(seconds, '4k', video), max(300, cost * 2))
-                self.assertGreaterEqual(estimate_4k(seconds, True), estimate_4k(seconds))
+                with self.subTest(seconds=seconds, video=video):
+                    cost = estimate_4k(seconds, video)
+                    self.assertEqual(seedance_token_estimate(seconds, '4k', video), cost)
+                    self.assertEqual(seedance_reservation_cents(seconds, '4k', video), max(300, cost * 2))
+                    self.assertGreaterEqual(estimate_4k(seconds, True), estimate_4k(seconds, False))
+        # 3840x2160 for 5 s is 972,000 tokens: 456.84 cents at $4.70 per million, rounded up to 457. With a clip the hold
+        # also covers the 30 s of reference video 2.5 accepts at $2.90 per million: 35 s is 6,804,000 tokens, 1973.16 cents.
         self.assertEqual(compute_cost({'model': 'Seedance 2.5', 'resolution': '4k', 'aspectRatio': '16:9', 'duration': 5}, []), 457)
+        self.assertEqual(compute_cost({'model': 'Seedance 2.5', 'resolution': '4k', 'aspectRatio': '16:9', 'duration': 5,
+                                       'referenceVideos': ['clip']}, []), 1974)
         for video, rate in ((False, 470), (True, 290)):
-            self.assertEqual(seedance_token_cost('Seedance 2.5', 1_000_000, video, [], '4k'), rate)
-        self.assertIsNone(seedance_token_cost('Seedance 2.5', float('nan'), False, [], '4k'))
+            self.assertEqual(seedance_cost('Seedance 2.5', resolution='4k', tokens=[1_000_000], video_input=video), rate)
+        self.assertIsNone(seedance_cost('Seedance 2.5', resolution='4k', tokens=[float('nan')], video_input=False))
 
-    def test_configured_4k_rates_drive_estimates_and_reconciliation_alike(self):
-        pricing = [{'model': 'Seedance 2.5 · 4k per-token', 'unitCostCents': 600, 'unit': 'per_million_tokens'},
-                   {'model': 'Seedance 2.5 · 4k per-token (video input)', 'unitCostCents': 400, 'unit': 'per_million_tokens'}]
+    def test_a_dated_rate_row_reprices_later_jobs_only(self):
+        later = enqueue.now_ms() + 60_000
+        for video_input, cents in ((False, '600'), (True, '400')):
+            ProviderRate.objects.create(provider_model='dreamina-seedance-2-5-260628', component='video_tokens', resolution='4k',
+                                        video_input=video_input, unit='per_million_tokens', unit_cost_cents=Decimal(cents),
+                                        effective_from=later, source_url='https://example.test/rates', created_at=later)
         for video in (False, True):
-            estimate = compute_cost({'model': 'Seedance 2.5', 'resolution': '4k', 'aspectRatio': '16:9', 'duration': 5,
-                                     'referenceVideos': ['clip'] if video else None}, pricing)
-            self.assertEqual(estimate, estimate_4k(5, video, '16:9', (600, 400)))
-            self.assertGreater(estimate, estimate_4k(5, video, '16:9'))
-            self.assertEqual(booked_cents('Seedance 2.5', estimate, 5, '4k', ['clip'] if video else None), estimate)
-            self.assertEqual(seedance_token_cost('Seedance 2.5', 1_000_000, video, pricing, '4k'), 400 if video else 600)
-        with patch('apps.generation.services.pricing.read_pricing', return_value=pricing):
-            self.assertEqual(seedance_token_estimate(5, '4k', False), estimate_4k(5, False, None, (600, 400)))
-            self.assertEqual(seedance_reservation_cents(5, '4k', True), max(300, estimate_4k(5, True, None, (600, 400)) * 2))
+            with self.subTest(video=video):
+                self.assertEqual(seedance_cost('Seedance 2.5', resolution='4k', tokens=[1_000_000], video_input=video, at=later),
+                                 400 if video else 600)
+                self.assertEqual(seedance_cost('Seedance 2.5', resolution='4k', tokens=[1_000_000], video_input=video, at=later - 1),
+                                 290 if video else 470)
+                self.assertGreater(estimate_4k(5, video, '16:9', at=later), estimate_4k(5, video, '16:9', at=later - 1))
 
 
 class FourKApiTests(TransactionTestCase):

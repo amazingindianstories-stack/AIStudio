@@ -3,7 +3,6 @@
 Provider/transport errors stay retryable. Every terminal mutation compares the
 observed task/status/version and, when supplied, worker ownership.
 """
-import math
 import os
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -13,7 +12,7 @@ from django.db.models import F
 
 from apps.common.leases import now_ms
 from apps.generation.model_registry import is_provider_model, model_definition
-from apps.generation import provider_errors
+from apps.generation import cost_basis, provider_cost, provider_errors
 from apps.generation.models import Generation
 from apps.generation.providers import magnific, omni, omnihuman
 from apps.generation.realtime import publish_best_effort
@@ -23,7 +22,7 @@ from apps.integrations.remote import get_media_fetcher
 from apps.media.storage import get_storage
 from . import coordinator, video_posters
 from .deadline import Cancellation
-from .pricing import read_pricing, seedance_token_cost
+from .pricing import seedance_token_cost
 
 
 OMNIHUMAN_VIDEO_MAX_BYTES = 4 * 1024 * 1024 * 1024
@@ -95,7 +94,6 @@ class Dependencies:
     save_buffer = staticmethod(persistence.save_buffer_with_metadata)
     extract_frame = staticmethod(persistence.extract_last_frame_server)
     publish = staticmethod(publish_best_effort)
-    pricing = staticmethod(read_pricing)
     mock = staticmethod(lambda: os.environ.get('MOCK_GENERATION') == '1')
     make_poster = staticmethod(video_posters.poster_ref)
 
@@ -199,6 +197,47 @@ def _metadata(item):
     return {'kind': item.kind, 'model': item.model, 'requestedAspectRatio': item.aspect_ratio}
 
 
+def _billed_failed(cost=None):
+    """Updates for a job the provider completed and billed but that failed on Veevee's side."""
+    return {**(cost or {}), 'cost_basis': cost_basis.BILLED_FAILED}
+
+
+def _token_cost(item, results, *, share=None):
+    """Cost and usage of these rendered Seedance tasks from the tokens each reported; {} (the estimate stays) when
+    the first reported none. A later task without a count keeps ``share`` cents of the estimate. A job with no rate
+    for its resolution keeps its estimate and the token counts, so a finished render is never failed over pricing."""
+    if not provider_cost.reconciles_from_tokens(item.model):
+        return {}
+    tokens = [provider_cost.billed_tokens(result) for result in results]
+    if tokens[0] is None or (share is None and None in tokens):
+        return {}
+    try:
+        cost = seedance_token_cost(item, [value for value in tokens if value is not None])
+    except ValueError:
+        return {'provider_usage': {'tokens': tokens}}
+    if cost is None:
+        return {}
+    cost += sum(provider_cost.half_up(share) for value in tokens if value is None)
+    return {'cost_cents': cost, 'cost_basis': cost_basis.RECONCILED, 'provider_usage': {'tokens': tokens}}
+
+
+def _magnific_cost(outcome):
+    return {'cost_cents': outcome['costCents']} if type(outcome.get('costCents')) is int else {}
+
+
+def _failed_cost(item, results):
+    """Cost of a job whose provider tasks all ended failed. ModelArk bills no failed or moderated task (its docs: "No
+    fee is charged if generation fails"), so a Seedance job is free when every task reports `failed`; one that
+    expired, or another provider's failure, keeps its estimate as billing_unconfirmed. Others are unchanged."""
+    if provider_cost.reconciles_from_tokens(item.model):
+        if all(str(result.get('providerStatus') or '').lower() == 'failed' for result in results):
+            return {'cost_cents': 0, 'cost_basis': cost_basis.NOT_BILLED}
+        return {'cost_basis': cost_basis.BILLING_UNCONFIRMED}
+    if provider_cost.priced(item.model):
+        return {'cost_basis': cost_basis.BILLING_UNCONFIRMED}
+    return {}
+
+
 def _terminal(item, updates, deps, signal, owner, provider):
     signal.check()
     timestamp = deps.now()
@@ -207,6 +246,10 @@ def _terminal(item, updates, deps, signal, owner, provider):
         updates = {**updates, 'cost_basis': COST_UNCONFIRMED, 'cancellation_state': 'confirmed', 'next_poll_at': None}
     elif updates.get('status') in ('succeeded', 'failed'):
         updates = {'cancellation_state': None, **updates}
+    if (updates.get('status') in ('failed', 'cancelled') and item.task_id and 'provider_usage' not in updates
+            and provider_cost.reconciles_from_tokens(item.model)):
+        # Every task the job ran, for the billing resolver (cost_resolution) to ask ModelArk about.
+        updates = {**updates, 'provider_usage': {'taskIds': [item.task_id, *(item.candidate_task_ids or [])]}}
     if updates.get('status') == 'succeeded' and item.kind == 'video' and updates.get('url') and not (item.poster or updates.get('poster')):
         # The master is stored; a missing poster is only retried by the backfill, never a reason to hold the result.
         poster = deps.make_poster(updates['url'])
@@ -244,21 +287,24 @@ def _poll_error(item, deps, owner, error=None):
     if abandoned:
         record = getattr(error, 'provider_response', None)
         record = record if provider_errors.is_record(record) else _local_record(current, 'poll_abandoned', error, phase='status')
+        # Veevee stopped watching a task the provider may still finish (and bill).
         return _terminal(current, {'status': 'failed', 'error': POLL_ABANDONED, 'cancellation_state': current.cancellation_state,
-                                   **_with_records(current, record)}, deps,
+                                   'cost_basis': cost_basis.BILLING_UNCONFIRMED, **_with_records(current, record)}, deps,
                          Cancellation(30000), owner, {})
     return {'kind': 'poll_error', 'pollErrorCount': current.poll_error_count, 'retryAfterMs': delay}
 
 
-def _download_error(item, deps, owner, message, *, max_attempts=None, window_ms=None, error=None):
+def _download_error(item, deps, owner, message, *, max_attempts=None, window_ms=None, error=None, cost=None):
     """The provider reported completion but fetching the output failed. Download attempts count from the first
-    failure, not from earlier status-check errors; the job ends at the attempt cap or when the window is spent."""
+    failure, not from earlier status-check errors; the job ends at the attempt cap or when the window is spent.
+    The provider finished (and billed) the work, so the job ends billed_failed, at ``cost`` (the provider's own
+    amount for it) when known."""
     count = (item.poll_error_count or 0) if item.provider_status == DOWNLOAD_PENDING else 0
     count += 1
     if (max_attempts and count >= max_attempts) or (window_ms and waited_ms(download_retry_ms, count) >= window_ms):
         record = _local_record(item, 'output_download_failed', error, phase='download')
-        return _terminal(item, {'status': 'failed', 'error': message, **_with_records(item, record)}, deps, Cancellation(30000), owner,
-                         {'provider_status': 'COMPLETED'})
+        return _terminal(item, {'status': 'failed', 'error': message, **_billed_failed(cost), **_with_records(item, record)},
+                         deps, Cancellation(30000), owner, {'provider_status': 'COMPLETED'})
     with transaction.atomic():
         query = coordinator.expected_version(item, owner=owner).filter(task_id=item.task_id)
         if not query.update(poll_error_count=count, last_poll_error_at=deps.now(), provider_status=DOWNLOAD_PENDING):
@@ -293,15 +339,19 @@ def _best_of(item, deps, signal, owner, provider):
         return _pending(item, deps, signal, owner, provider)
     succeeded = [result for result in results if result['status'] == 'succeeded' and result.get('videoUrl')]
     if not succeeded:
+        # The candidate ids are cleared below; the billing resolver (cost_resolution) still needs every task.
+        tasks = {'provider_usage': {'taskIds': [result['taskId'] for result in results]}}
         if all(result['status'] == 'cancelled' for result in results):
-            return _terminal(item, {'status': 'cancelled', 'candidate_task_ids': None}, deps, signal, owner, provider)
+            return _terminal(item, {'status': 'cancelled', 'candidate_task_ids': None, **tasks}, deps, signal, owner, provider)
         blocked = any(_moderation(result.get('error'))[0] for result in results)
         reason = next((result['error'] for result in results if result.get('error')), 'All candidates failed to generate.')
         if blocked:
             reason = _learned_message(item, results) or _moderation('safety blocked')[1]
         records = [result.get('providerError') for result in results]
+        # A cancelled candidate may have been billed before it stopped; only all-failed is certainly free.
+        cost = _failed_cost(item, results) if all(result['status'] == 'failed' for result in results) else {'cost_basis': cost_basis.BILLING_UNCONFIRMED}
         return _terminal(item, {'status': 'failed', 'error': reason, 'moderation_blocked': blocked, 'candidate_task_ids': None,
-                                **_with_records(item, *records)}, deps, signal, owner, provider)
+                                **tasks, **cost, **_with_records(item, *records)}, deps, signal, owner, provider)
     winner, judge_score = succeeded[0], None
     reference = deps.read_reference(item.reference_images[0]) if item.reference_images else None
     if reference:
@@ -328,32 +378,24 @@ def _best_of(item, deps, signal, owner, provider):
     try:
         saved = deps.save_url(winner['videoUrl'], video_extension(winner), f'{item.id}/{uuid4().hex}', _metadata(item))
     except Exception as error:
-        return _download_error(item, deps, owner, DOWNLOAD_ABANDONED, window_ms=GIVE_UP_MS, error=error)
+        return _download_error(item, deps, owner, DOWNLOAD_ABANDONED, window_ms=GIVE_UP_MS, error=error,
+                               cost=_best_of_cost(item, winner, succeeded, results))
     updates = {'status': 'succeeded', 'url': saved['url'], 'aspect_ratio': saved.get('aspectRatio') or item.aspect_ratio,
         'candidate_task_ids': None, 'judge_score': judge_score}
     if winner['taskId'] != item.task_id:
         updates['task_id'] = winner['taskId']       # Finalize and callbacks must name the clip the artist is looking at
-    if (model_definition(item.model) or {}).get('usageCost') == 'seedance-token':
-        updates.update(_best_of_cost(item, winner, succeeded, results, deps))
+    updates.update(_best_of_cost(item, winner, succeeded, results))
     return _terminal(item, updates, deps, signal, owner, provider)
 
 
-def _best_of_cost(item, winner, succeeded, results, deps):
+def _best_of_cost(item, winner, succeeded, results):
     """Token cost of every candidate that rendered, once the winner reports its tokens; else the estimate stays.
 
     Each rendered candidate is billed, so the row's cost is their sum (a candidate without tokens keeps its share of
     the estimate); candidates that failed or were cancelled add nothing.
     """
-    pricing = deps.pricing()
-    cost = seedance_token_cost(item.model, winner.get('totalTokens'), bool(item.reference_videos), pricing, item.resolution)
-    if cost is None:
-        return {}
-    share = (item.cost_cents or 0) / len(results)
-    for result in succeeded:
-        if result is not winner:
-            other = seedance_token_cost(item.model, result.get('totalTokens'), bool(item.reference_videos), pricing, item.resolution)
-            cost += math.floor(share + .5) if other is None else other
-    return {'cost_cents': cost, 'cost_basis': 'reconciled'}
+    return _token_cost(item, [winner, *(result for result in succeeded if result is not winner)],
+                       share=(item.cost_cents or 0) / len(results))
 
 
 def advance_magnific(item, *, signal=None, owner=None, dependencies=None):
@@ -379,14 +421,16 @@ def advance_magnific(item, *, signal=None, owner=None, dependencies=None):
         extension = magnific_image_extension(data)
         saved = deps.save_buffer(data, extension, f'{item.id}/{uuid4().hex}', _metadata(item))
     except MediaTooLargeError:
-        return _terminal(item, {'status': 'failed', 'error': MAGNIFIC_IMAGE_TOO_LARGE}, deps, Cancellation(30000), owner, {'provider_status': 'COMPLETED'})
+        return _terminal(item, {'status': 'failed', 'error': MAGNIFIC_IMAGE_TOO_LARGE, **_billed_failed(_magnific_cost(outcome))},
+                         deps, Cancellation(30000), owner, {'provider_status': 'COMPLETED'})
     except Exception as error:
         # Links expire 30 minutes after completion; retrying past a few spaced
         # attempts only leaves the job running forever.
-        return _download_error(item, deps, owner, MAGNIFIC_SAVE_FAILED, max_attempts=MAGNIFIC_SAVE_ATTEMPTS, error=error)
+        return _download_error(item, deps, owner, MAGNIFIC_SAVE_FAILED, max_attempts=MAGNIFIC_SAVE_ATTEMPTS, error=error,
+                               cost=_magnific_cost(outcome))
     updates = {'status': 'succeeded', 'url': saved['url'], 'aspect_ratio': saved.get('aspectRatio') or item.aspect_ratio}
     if type(outcome.get('costCents')) is int:
-        updates.update(cost_cents=outcome['costCents'], cost_basis='reconciled')
+        updates.update(cost_cents=outcome['costCents'], cost_basis=cost_basis.RECONCILED)
     # The master is stored: record it even if the job's own budget ran out meanwhile.
     return _terminal(item, updates, deps, Cancellation(30000), owner, {'provider_status': 'COMPLETED'})
 
@@ -432,9 +476,11 @@ def advance_magnific_video(item, *, signal=None, owner=None, dependencies=None):
         # Native container and bytes are kept: MP4 for H.264, the .mov master for ProRes.
         saved = deps.save_magnific_video(url, video_extension({'url': url}), f'{item.id}/{uuid4().hex}', _metadata(item))
     except MediaTooLargeError:
-        return _terminal(item, {'status': 'failed', 'error': MAGNIFIC_TOO_LARGE}, deps, Cancellation(30000), owner, {'provider_status': 'COMPLETED'})
+        return _terminal(item, {'status': 'failed', 'error': MAGNIFIC_TOO_LARGE, **_billed_failed(_magnific_cost(outcome))},
+                         deps, Cancellation(30000), owner, {'provider_status': 'COMPLETED'})
     except Exception as error:
-        return _download_error(item, deps, owner, MAGNIFIC_SAVE_FAILED, max_attempts=MAGNIFIC_SAVE_ATTEMPTS, error=error)
+        return _download_error(item, deps, owner, MAGNIFIC_SAVE_FAILED, max_attempts=MAGNIFIC_SAVE_ATTEMPTS, error=error,
+                               cost=_magnific_cost(outcome))
     # The master is stored: record it even if the job's own budget ran out meanwhile.
     return _terminal(item, {'status': 'succeeded', 'url': saved['url'], 'aspect_ratio': saved.get('aspectRatio') or item.aspect_ratio},
                      deps, Cancellation(30000), owner, {'provider_status': 'COMPLETED'})
@@ -464,7 +510,7 @@ def advance(item, *, source='cron', signal=None, owner=None, provider=None, call
             return _best_of(item, deps, signal, owner, provider)
         is_omnihuman = is_provider_model(item.model, 'omnihuman')
         if is_omnihuman and deps.now() - (item.submitted_at or item.created_at) >= OMNIHUMAN_TASK_LIFETIME_MS:
-            return _terminal(item, {'status': 'failed', 'error': omnihuman.EXPIRED,
+            return _terminal(item, {'status': 'failed', 'error': omnihuman.EXPIRED, 'cost_basis': cost_basis.BILLING_UNCONFIRMED,
                 **_with_records(item, provider_errors.local('omnihuman', 'expired', omnihuman.EXPIRED, task_id=item.task_id))},
                 deps, signal, owner, {})
         is_omni = is_provider_model(item.model, 'omni')
@@ -483,7 +529,7 @@ def advance(item, *, source='cron', signal=None, owner=None, provider=None, call
             blocked, message = (result.get('moderationBlocked'), result.get('error') or 'Generation failed.') if is_omni or is_omnihuman else _moderation(result.get('error'))
             if blocked and not is_omni and not is_omnihuman and not is_higgsfield:
                 message = _learned_message(item, [result]) or message
-            return _terminal(item, {'status': 'failed', 'error': message, 'moderation_blocked': blocked,
+            return _terminal(item, {'status': 'failed', 'error': message, 'moderation_blocked': blocked, **_failed_cost(item, [result]),
                                     **_with_records(item, result.get('providerError'))}, deps, signal, owner, provider)
         if result['status'] != 'succeeded':
             return _pending(item, deps, signal, owner, {key: value for key, value in provider.items() if key != 'callback_received_at'}, 8000 if is_higgsfield else 5000)
@@ -508,14 +554,17 @@ def advance(item, *, source='cron', signal=None, owner=None, provider=None, call
         else:
             url = result.get('url') or result.get('videoUrl')
             if not url:
+                # A task reported done is billed; its tokens say how much, else whether it was is unconfirmed.
+                cost = _token_cost(item, [result])
                 return _terminal(item, {'status': 'failed', 'error': 'Provider reported success but returned no video.',
+                                        **(_billed_failed(cost) if cost else {'cost_basis': cost_basis.BILLING_UNCONFIRMED}),
                                         **_with_records(item, _local_record(item, 'no_video', phase='task'))}, deps, signal, owner, provider)
             if is_omnihuman:
                 item, expired = _omnihuman_output(item, deps, owner)
                 if item is None:
                     return {'kind': 'raced'}
                 if expired:
-                    return _terminal(item, {'status': 'failed', 'error': OMNIHUMAN_DOWNLOAD_FAILED,
+                    return _terminal(item, {'status': 'failed', 'error': OMNIHUMAN_DOWNLOAD_FAILED, **_billed_failed(),
                         **_with_records(item, _local_record(item, 'output_link_expired', phase='download'))},
                         deps, signal, owner, provider)
             signal.check()
@@ -524,15 +573,14 @@ def advance(item, *, source='cron', signal=None, owner=None, provider=None, call
                 saved = save(url, video_extension(result), f'{item.id}/{uuid4().hex}', _metadata(item))
             except Exception as error:
                 if is_omnihuman and isinstance(error, MediaTooLargeError):
-                    return _terminal(item, {'status': 'failed', 'error': OMNIHUMAN_TOO_LARGE,
+                    return _terminal(item, {'status': 'failed', 'error': OMNIHUMAN_TOO_LARGE, **_billed_failed(),
                         **_with_records(item, _local_record(item, 'output_too_large', error, phase='download'))},
                         deps, Cancellation(30000), owner, provider)
+                # The provider finished the task: its own tokens price the billed failure.
                 return _download_error(item, deps, owner, OMNIHUMAN_DOWNLOAD_FAILED if is_omnihuman else DOWNLOAD_ABANDONED,
-                    window_ms=OMNIHUMAN_DOWNLOAD_WINDOW_MS if is_omnihuman else GIVE_UP_MS, error=error)
-            if (model_definition(item.model) or {}).get('usageCost') == 'seedance-token':
-                cost = seedance_token_cost(item.model, result.get('totalTokens'), bool(item.reference_videos), deps.pricing(), item.resolution)
-                if cost is not None:
-                    updates.update(cost_cents=cost, cost_basis='reconciled')
+                    window_ms=OMNIHUMAN_DOWNLOAD_WINDOW_MS if is_omnihuman else GIVE_UP_MS, error=error,
+                    cost=_token_cost(item, [result]))
+            updates.update(_token_cost(item, [result]))
         updates.update(url=saved['url'], aspect_ratio=saved.get('aspectRatio') or item.aspect_ratio)
         return _terminal(item, updates, deps, Cancellation(30000) if is_omnihuman else signal, owner, provider)
     except Exception as error:

@@ -40,6 +40,10 @@ class ProductionRouteTableTests(SimpleTestCase):
             ('GET', '/api/admin/workspace', True), ('POST', '/api/admin/workspace', True), ('DELETE', '/api/admin/workspace', False),
             ('GET', '/api/admin/template-usage', True), ('GET', '/api/admin/content-log', True), ('GET', '/api/admin/ai-log', True),
             ('POST', '/api/admin/content-log', False), ('POST', '/api/admin/ai-log', False), ('POST', '/api/admin/template-usage', False),
+            # Provider rates (add, withdraw a future rate), price margins, and the read-only provider spend by invoice month.
+            ('POST', '/api/admin/provider-rates', True), ('DELETE', '/api/admin/provider-rates', True), ('GET', '/api/admin/provider-rates', False),
+            ('PATCH', '/api/admin/provider-rates', False), ('POST', '/api/admin/price-policies', True), ('DELETE', '/api/admin/price-policies', False),
+            ('GET', '/api/admin/provider-spend', True), ('POST', '/api/admin/provider-spend', False),
             # Legacy upload routes stay refused at the gateway (BE-006); the resumable /api/uploads/init path is the contract.
             ('POST', '/api/uploads/presign', False), ('PUT', '/api/uploads/local', False),
             # Unchanged agent conversation routes (listing, detail, attach).

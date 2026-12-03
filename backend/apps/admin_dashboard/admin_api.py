@@ -14,6 +14,7 @@ from apps.canvas.views import body, property_of, truthy, node_route as canvas_ro
 from apps.canvas.serialization import JS_WHITESPACE, js_json
 from apps.generation.history_parameters import UUID_TEXT
 from apps.generation.watermark import number_value
+from .default_pricing import SUPERSEDED
 from .models import AppSetting, Pricing, UserLimit
 from .views import GLOBAL_ONLY, LIMITS, UNSETTABLE
 
@@ -187,6 +188,8 @@ def pricing_mutation(request):
         if unit not in ('per_image', 'per_second', 'per_million_tokens', 'per_1000_images', 'per_1000_frames'):
             return reply(request, {'error': 'Invalid pricing unit.'}, 400)
         if not model or not math.isfinite(value): return reply(request, {'error': 'Invalid pricing.'}, 400)
+        if model in SUPERSEDED:
+            return reply(request, {'error': 'This model is priced from the provider rate table. Add a dated provider rate instead.'}, 400)
         Pricing.objects.update_or_create(model=model, defaults={'unit_cost_cents': value, 'unit': unit})
         return reply(request, {'ok': True})
     except Exception: return failure()

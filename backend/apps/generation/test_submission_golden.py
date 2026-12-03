@@ -3,7 +3,8 @@
 ``testsupport/data/enqueue_golden.json`` holds the status, headers and body bytes the enqueue, finalize and upscale
 routes answered at ``source_revision``, before the move, for the requests in ``CASES``. Ids and the clock are
 pinned so every byte is reproducible; mock providers only. To record it again from another revision, run
-``capture()`` there and write ``{'source_revision', 'responses'}``.
+``capture()`` there and write ``{'source_revision', 'responses'}``. The ByteDance provider-rate pricing re-recorded it:
+only the ByteDance ``costCents`` changed and every queued item gained ``priceCents``; nothing else moved.
 """
 import importlib.util
 import itertools

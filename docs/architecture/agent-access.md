@@ -346,10 +346,10 @@ with controls.hold_slot(principal):                                    # at most
   The MCP service checks scopes with `principal.has_scope` and answers a missing one as the tool error
   `INSUFFICIENT_SCOPE`.
 - `admit_paid_submission` takes a per-user advisory lock, so parallel calls cannot pass the user or grant cap.
-  Spend is the trailing 24 hours of agent-created rows (`created_via` in `policy.AGENT_ORIGINS`; reconciled cost
-  when known, else the estimate; `cancelled_before_submission` rows are free). Pass `controls.booked_cents(...)`: for Seedance 2.5 it is the
-  higher of the estimate and the paid guard's current token estimate, and spend counts an unfinished estimated
-  Seedance 2.5 row at that amount until it reconciles.
+  Spend is the trailing 24 hours of agent-created rows (`created_via` in `policy.AGENT_ORIGINS`) at each row's user
+  price (`docs/architecture/pricing.md`): reconciled when the provider reported usage, else the estimate. Rows the
+  provider certainly did not bill (`cost_basis.FREE`) are free, unconfirmed rows count, and deleted rows keep counting
+  through `deleted_generation_costs`. Pass the quote's `priceCents`.
 - Rate windows and hold slots live in `mcp_rate_windows` (no Redis). `GET /api/mcp/me` exercises the same
   authentication over HTTP for checks and tests.
 - `apps.mcp_auth.maintenance.purge_expired()` (or `manage.py purge_mcp_auth`) deletes expired codes, rate

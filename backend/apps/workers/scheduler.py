@@ -121,7 +121,7 @@ def resume_agent_runs():
 
 def default_handlers():
     from django.conf import settings
-    handlers = {'depth': maintenance.reconcile_depth, 'video': maintenance.reconcile_videos,
+    handlers = {'depth': maintenance.reconcile_depth, 'video': maintenance.reconcile_videos, 'video_costs': maintenance.reconcile_video_costs,
                 'login': maintenance.cleanup_login_attempts, 'exports': cleanup_exports,
                 'board_table_reminders': board_table_reminders, 'board_saves': prune_board_saves, 'board_activity': prune_board_activity,
                 'board_notifications': prune_board_notifications,
@@ -140,7 +140,7 @@ def tick(*, now=None, handlers=None, next_due=None):
     handlers = handlers or default_handlers()
     # Every process startup sweeps its current slot, even after the exact
     # slot time. Daily slots start at 03:17 UTC; other slots align to the epoch.
-    periods = {'board_table_reminders': (3600000, 0), 'depth': (60000, 0), 'video': (900000, 0), 'exports': (900000, 0),
+    periods = {'board_table_reminders': (3600000, 0), 'depth': (60000, 0), 'video': (900000, 0), 'video_costs': (900000, 450000), 'exports': (900000, 0),
                'login': (86400000, (3*60+17)*60000), 'board_saves': (86400000, (3*60+17)*60000),
                'board_activity': (86400000, (3*60+17)*60000), 'board_notifications': (86400000, (3*60+17)*60000),
                'notifications': (86400000, (3*60+17)*60000),

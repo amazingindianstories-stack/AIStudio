@@ -25,6 +25,25 @@ def reconcile_depth(now=None):
     return {'reaped': reaped}
 
 
+def reconcile_video_costs(*, now=None, deadline_ms=40000, resolve=None):
+    """Settle Seedance rows whose billing is unconfirmed from ModelArk's task records (generation.cost_resolution)."""
+    from apps.generation.services.cost_resolution import resolve_unconfirmed
+    now = leases.now_ms() if now is None else now
+    owner = str(uuid.uuid4())
+    if not leases.claim('lease:video-cost-resolution', owner, now=now, ttl_ms=deadline_ms + 5000):
+        return {'ok': True, 'checked': 0}
+    signal = Cancellation(deadline_ms)
+    try:
+        counts = {'ok': True, **(resolve or resolve_unconfirmed)(now=now, signal=signal)}
+    except Exception:
+        counts = {'ok': False}
+    finally:
+        signal.cancelled.set()
+        leases.release('lease:video-cost-resolution', owner)
+    logger.info(json.dumps({'event': 'video_cost_resolution', 'version': 1, **counts}))
+    return counts
+
+
 def select_videos(now):
     # due=true in the source deliberately supersedes the 45-minute stale filter.
     # Magnific upscales and OmniHuman videos are polled and stored only by the
