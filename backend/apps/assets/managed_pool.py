@@ -9,7 +9,8 @@ Invariants (each has tests):
 - Deletion is confirmed by BytePlus before a row becomes DELETED.
 - Our original images are never modified; out-of-bounds images get a derived copy.
 - Slots go first come first served: the oldest waiting generation or QUEUED Gallery upload gets the next free
-  (or evictable) slot; everyone else waits behind it.
+  (or evictable) slot; everyone else waits behind it. A generation keeps its place until every reference has a slot,
+  and one waiting behind someone else holds no ACTIVE asset that only it pins.
 """
 import hashlib
 import io
@@ -331,12 +332,10 @@ def _claim(sha, source_key, generation_id, user_id, now, media_kind='image', gal
         queued = ManagedPortraitAsset.objects.filter(content_sha256=sha, status='QUEUED').first()
         if queued is not None:       # a Gallery upload of this very image is waiting its turn; hold it and wait for it
             pin(generation_id, queued)
-            _unclaim(generation_id)
             return wait('portrait_queued', 3000), queued, None
         asset = ManagedPortraitAsset.objects.filter(content_sha256=sha, status__in=LIVE).first()
         if asset is not None:
             pin(generation_id, asset)
-            _unclaim(generation_id)
             if asset.status == 'ACTIVE':
                 if now - int((asset.receipt or {}).get('verified_at') or 0) > VERIFY_INTERVAL_MS:
                     return None, asset, 'verify'
@@ -358,9 +357,8 @@ def _claim(sha, source_key, generation_id, user_id, now, media_kind='image', gal
         slot = _take_slot(values, pool, now)
         if slot is None:
             return _pool_full(generation_id, now, 15000), None, None
-        if slot != 'free':
-            return wait('portrait_evicting', 1000), slot, 'delete'
-        _unclaim(generation_id)
+        if slot != 'free':      # keep this generation's place so the slot it frees comes back to it
+            return _pool_full(generation_id, now, 1000, 'portrait_evicting'), slot, 'delete'
         asset = ManagedPortraitAsset.objects.create(id=uuid.uuid4(), content_sha256=sha, source_key=source_key, status='REGISTERING',
             receipt={'version': 1, 'state': 'CLAIMED', 'attempt': str(uuid.uuid4()), 'registered_at': now, **({'gallery': True} if gallery else {})}, created_by_id=user_id,
             created_at=now, updated_at=now, last_used_at=now, media_kind=media_kind)
@@ -413,8 +411,28 @@ def _pool_full(generation_id, now, delay_ms, reason='portrait_pool_full'):
 
 
 def _unclaim(generation_id):
-    """The generation no longer waits for a slot (it got one, or shares an asset): it leaves the queue."""
+    """The generation no longer waits for a slot: it leaves the queue."""
     ManagedPortraitWait.objects.filter(generation_id=generation_id, reason='portrait_pool_full').update(reason='portrait_registering', queued_at=None)
+
+
+def settle_queue(generation_id, waits_for_slot):
+    """After a generation's pass over all its references, under the pool lock. A generation that no longer waits for a slot
+    leaves the queue (its place is kept until every reference has one, whether it got a slot or shares an asset). One that
+    waits for a slot behind someone else lets go of the ACTIVE assets only it holds, so whoever is first in line can evict
+    them: two jobs each holding part of a full pool would otherwise wait for each other until both time out. The first in
+    line keeps its pins. Every pass claims (and pins) each reference again, and a generation goes on to submission only
+    after a pass in which all of them were ready, so nothing it submits with is ever unpinned. Returns the pins released."""
+    with transaction.atomic():
+        _locked()
+        if not waits_for_slot:
+            _unclaim(generation_id)
+            return 0
+        waiting = ManagedPortraitWait.objects.filter(generation_id=generation_id, reason='portrait_pool_full').first()
+        if waiting is None or _first_in_line(generation_id, waiting.queued_at or waiting.started_at):
+            return 0
+        shared = ManagedPortraitPin.objects.exclude(generation_id=generation_id).values('asset_id')
+        return (ManagedPortraitPin.objects.filter(generation_id=generation_id, asset__status='ACTIVE')
+                .exclude(asset_id__in=shared).delete()[0])
 
 
 def claim_upload(asset_id, now=None):
@@ -737,9 +755,12 @@ def janitor(*, client=None, now=None):
     with transaction.atomic():
         _locked()
         pinned = ManagedPortraitPin.objects.values('asset_id')
-        # Expired, or deleted from the Gallery while a generation held it (hidden) and nothing holds it now.
+        ttl_ms = setting_values()['portraitAssetTtlHours'] * 3600 * 1000
+        # Expired (a row activated without an expiry counts from its last use), or deleted from the Gallery while a
+        # generation held it (hidden) and nothing holds it now.
         expired = list(ManagedPortraitAsset.objects.select_for_update().filter(status='ACTIVE').exclude(id__in=pinned)
-                       .filter(Q(expires_at__lt=now) | Q(hidden_at__isnull=False)))
+                       .filter(Q(expires_at__lt=now) | Q(expires_at__isnull=True, last_used_at__lt=now - ttl_ms)
+                               | Q(hidden_at__isnull=False)))
         for asset in expired:
             _mark_deleting(asset, 'expired' if asset.hidden_at is None else 'user', now)
         # Nothing remote to delete for a hidden row that never became an asset.
@@ -875,8 +896,12 @@ def _reconcile(asset, client):
     if pending_delete:
         asset = _finish(asset, byteplus_asset_id=match['Id'])
         return remote_delete(asset, client)
-    _finish(asset, byteplus_asset_id=match['Id'], status='ACTIVE' if match.get('Status') == 'Active' else 'PROCESSING',
-            receipt={**asset.receipt, 'state': 'RECONCILED', 'remote_id': match['Id']})
+    row = _finish(asset, byteplus_asset_id=match['Id'], status='ACTIVE' if match.get('Status') == 'Active' else 'PROCESSING',
+                  receipt={**asset.receipt, 'state': 'RECONCILED', 'remote_id': match['Id']})
+    if row.status == 'ACTIVE':      # start its expiry, as a registration that was confirmed at once does
+        with transaction.atomic():
+            _locked()
+            _activated(ManagedPortraitAsset.objects.select_for_update().get(pk=row.pk), setting_values(), now_ms())
     return True
 
 

@@ -18,6 +18,7 @@ from apps.media.keys import media_key_from_ref
 
 logger = logging.getLogger('veevee.portraits')
 WAITING_STATUS = 'PORTRAIT_WAITING'
+SLOT_WAITS = ('portrait_pool_full', 'portrait_paused', 'portrait_evicting')     # outcomes that keep the job in the slot queue
 REJECTED_MESSAGE = ("A face in your references wasn't prepared as a portrait, so it was rejected. "
                     "It is now marked as a portrait - Retry will send it correctly.")
 MESSAGES = {
@@ -69,30 +70,36 @@ def prepare(item, *, storage=None, client=None, now=None):
     from apps.media.storage import get_storage
     storage = storage or get_storage()
     worst = managed_pool.ready(None)
+    slot_wait = False
     videos = video_portraits(item)
     if any(row.status == 'FAILED' for row in videos.values()):
         return managed_pool.failed(managed_pool.PORTRAIT_UNPREPARED + managed_pool.NOT_CHARGED, 'portrait_rejected')
-    for ref in reference_urls(item):
-        key = storage_key(ref)
-        if not key:
-            continue
-        data = storage.read(key)
-        _, has_face = managed_pool.scan_reference(data)
-        if not has_face:
-            continue
-        outcome = managed_pool.ensure(data, key, item.id, item.user_id, storage=storage, client=client, now=now)
-        if outcome.kind == 'failed':
-            return outcome
-        worst = _reported(worst, outcome)
-    clips = video_clips(item, storage, videos)
-    if clips is None:       # the frame extractor is busy: look at the clips again shortly
-        return managed_pool.wait('portrait_registering', 2000)
-    for key, sha in clips.items():
-        outcome = managed_pool.ensure(b'', key, item.id, item.user_id, storage=storage, client=client, now=now, sha=sha, media_kind='video',
-                                      gallery=key in videos)
-        if outcome.kind == 'failed':
-            return outcome
-        worst = _reported(worst, outcome)
+    try:
+        for ref in reference_urls(item):
+            key = storage_key(ref)
+            if not key:
+                continue
+            data = storage.read(key)
+            _, has_face = managed_pool.scan_reference(data)
+            if not has_face:
+                continue
+            outcome = managed_pool.ensure(data, key, item.id, item.user_id, storage=storage, client=client, now=now)
+            if outcome.kind == 'failed':
+                return outcome
+            worst = _reported(worst, outcome)
+            slot_wait = slot_wait or outcome.reason in SLOT_WAITS
+        clips = video_clips(item, storage, videos)
+        if clips is None:       # the frame extractor is busy: look at the clips again shortly
+            return managed_pool.wait('portrait_registering', 2000)
+        for key, sha in clips.items():
+            outcome = managed_pool.ensure(b'', key, item.id, item.user_id, storage=storage, client=client, now=now, sha=sha, media_kind='video',
+                                          gallery=key in videos)
+            if outcome.kind == 'failed':
+                return outcome
+            worst = _reported(worst, outcome)
+            slot_wait = slot_wait or outcome.reason in SLOT_WAITS
+    finally:
+        managed_pool.settle_queue(item.id, slot_wait)
     return worst
 
 
