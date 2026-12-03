@@ -20,10 +20,11 @@ from apps.common.responses import log_activity
 from apps.generation import image_limits
 from apps.media.posters import poster_key
 from apps.media.storage import get_storage
+from apps.media.models import UploadSession
 from apps.media.uploads import UploadError, resolve_owned_ready_upload
 
 from . import managed_pool, video_limits
-from .models import ManagedPortraitAsset, ManagedPortraitPin
+from .models import ManagedPortraitAsset, ManagedPortraitPin, ReferenceFaceScan
 
 SHOWN = ('QUEUED', 'REGISTERING', 'PROCESSING', 'ACTIVE', 'UNCERTAIN', 'FAILED')
 PREPARING = ('REGISTERING', 'PROCESSING', 'UNCERTAIN')
@@ -251,6 +252,101 @@ def portraits_create(request, user):
             result['portrait'] = shown.pop(0)
     log_activity(user.id, 'add_portraits', {'count': sum(1 for result in results if result['ok'])})
     return reply(request, {'results': results})
+
+
+REFERENCE_MAX = 50
+REFUSED_MESSAGE = "This face couldn't be prepared as a portrait, so it is sent as a plain image, which Seedance may refuse for a real face."
+REFUSED_REASONS = {'moderation_rejected': 'it did not pass the content check'}
+REFUSED_UNEXPLAINED = 'Try again or use a different image.'
+
+
+def reference_keys(refs):
+    """{reference: storage key} for prompt references that live in our storage (not asset:// or data: links)."""
+    from apps.generation.services.portrait_prepare import storage_key
+    return {ref: storage_key(ref) for ref in refs}
+
+
+def reference_hashes(keys):
+    """{storage key: content sha256}. The pool knows a reference by its bytes, so the same file uploaded twice (or by
+    two people) is one portrait: the verified hash of a finished upload, else the bytes a portrait was registered from."""
+    hashes = dict(UploadSession.objects.filter(key__in=keys, state='ready').exclude(sha256='').values_list('key', 'sha256'))
+    for key, sha in ManagedPortraitAsset.objects.filter(source_key__in=set(keys) - set(hashes)).values_list('source_key', 'content_sha256'):
+        hashes.setdefault(key, sha)
+    return hashes
+
+
+def refusal_message(row):
+    """Our own words for a refusal, by its error code. The portrait service's text stays in the failed row's receipt."""
+    reason = REFUSED_REASONS.get(row.error_code) if row is not None else None
+    return f'{REFUSED_MESSAGE} Reason: {reason}.' if reason else f'{REFUSED_MESSAGE} {REFUSED_UNEXPLAINED}'
+
+
+def reference_states(refs):
+    """How each prompt reference image goes to Seedance, judged by its content as the generation worker judges it:
+    'portrait' (in the Gallery), 'face' (becomes a portrait when a generation needs it), 'refused' (sent as a plain image
+    because the portrait service refused it; may be retried), 'unusable' (a Gallery upload of it failed), 'none' (no face),
+    'unknown' (its content is known but not scanned yet: the first generation that uses it decides) or 'untracked' (its
+    content is not known here, so there is nothing to say and nothing to wait for)."""
+    keys = reference_keys(refs)
+    hashes = reference_hashes({key for key in keys.values() if key})
+    shas = set(hashes.values())
+    rows = {}       # one Gallery row per image: a live one before a failed Gallery upload of the same bytes
+    for row in visible().filter(content_sha256__in=shas, media_kind='image').order_by('-created_at', '-id'):
+        known = rows.get(row.content_sha256)
+        if known is None or (known.status == 'FAILED' and row.status != 'FAILED'):
+            rows[row.content_sha256] = row
+    shown = dict(zip(rows, serialize_rows(list(rows.values()))))
+    scans = {scan.pk: scan for scan in ReferenceFaceScan.objects.filter(pk__in=shas)}
+    refused = {sha for sha, scan in scans.items() if scan.forced == managed_pool.REFUSED}
+    refusals = {}
+    for row in (ManagedPortraitAsset.objects.filter(content_sha256__in=refused, origin='reference', status='FAILED', media_kind='image')
+                .order_by('-updated_at')):
+        refusals.setdefault(row.content_sha256, row)
+    states = []
+    for ref in refs:
+        sha = hashes.get(keys.get(ref))
+        entry = {'reference': ref, 'state': 'unknown', 'portrait': None, 'message': None, 'retry': False}
+        row, scan = rows.get(sha), scans.get(sha)
+        if sha is None:
+            entry['state'] = 'untracked'
+        elif row is not None and row.status != 'FAILED':
+            entry.update(state='portrait', portrait=shown[sha])
+        elif sha in refused:
+            entry.update(state='refused', message=refusal_message(refusals.get(sha)), retry=True)
+        elif row is not None:
+            entry.update(state='unusable', portrait=shown[sha], message=shown[sha]['message'])
+        elif scan is not None:
+            entry['state'] = 'face' if scan.has_face else 'none'
+        states.append(entry)
+    return states
+
+
+@gallery_route(['GET'])
+def portraits_references(request, user):
+    refs = request.GET.getlist('ref')
+    if not 1 <= len(refs) <= REFERENCE_MAX or not all(0 < len(ref) <= 2048 for ref in refs):
+        return problem(request, 'BAD_REQUEST', f'Ask about 1 to {REFERENCE_MAX} references.', 400)
+    return reply(request, {'references': reference_states(refs)})
+
+
+@gallery_route(['POST'])
+def portraits_reference_retry(request, user):
+    """The portrait service refused this image once: let the next generation that uses it try to register it again.
+    If it is refused again it goes on as a plain image, as before; nothing is charged either way."""
+    ref = (body(request) or {}).get('reference')
+    if not isinstance(ref, str) or not 0 < len(ref) <= 2048:
+        return problem(request, 'BAD_REQUEST', 'Name the reference to retry.', 400)
+    key = reference_keys([ref])[ref]
+    sha = reference_hashes({key}).get(key) if key else None
+    if sha is None:
+        return problem(request, 'NOT_FOUND', 'This reference was not found.', 404)
+    with transaction.atomic():
+        managed_pool._locked()
+        retried = (ReferenceFaceScan.objects.filter(pk=sha, forced=managed_pool.REFUSED)
+                   .update(has_face=True, forced=None, error=None, scanned_at=managed_pool.now_ms()))
+    if retried:
+        log_activity(user.id, 'retry_portrait_reference', {})
+    return reply(request, {'reference': reference_states([ref])[0]})
 
 
 @gallery_route(['PATCH'])

@@ -82,6 +82,7 @@ import {
 import { formatAudioSeconds, measureAudioDuration, referenceAudioProblem } from "@/lib/audio-duration";
 import { referenceVideoProblem } from "@/lib/video-duration";
 import { cn, referenceDisplayUrl, thumbUrl } from "@/lib/utils";
+import { REFERENCE_LOOKUP_REFRESH_MS, lookupableReference, referenceLookupUnsettled } from "@/lib/portraits";
 import { capability, isProviderModel } from "@/lib/model-registry";
 
 import {
@@ -1439,8 +1440,11 @@ export function referenceThumbnailUrl(url, portraitAssets = []) {
 
 /** Where a reference came from, for the strip badge and failure copy. Portrait
  * Gallery references arrive as asset://, a provider URL carrying bp_asset_id,
- * or a stored portrait upload; materials keep their composer kind. */
-export function referenceSource(ref, kind, portraitAssets = []) {
+ * or a stored portrait upload; materials keep their composer kind. Any other
+ * image is judged by its bytes on the server (`status`, from
+ * GET /api/portraits/references): the pool shares one portrait per image, so a
+ * face sheet uploaded again is that portrait whatever URL its Gallery card shows. */
+export function referenceSource(ref, kind, portraitAssets = [], status = null) {
   const value = typeof ref === "string" ? ref : "";
   const assetId = value.startsWith("asset://")
     ? value.slice("asset://".length).split(/[?&#]/)[0]
@@ -1452,7 +1456,32 @@ export function referenceSource(ref, kind, portraitAssets = []) {
     return { type: "portrait", name: portrait?.name || null };
   }
   if (kind === "material" || path.includes("/uploads/material/")) return { type: "material", name: null };
+  if (status?.state === "portrait") return { type: "portrait", name: status.portrait?.name || null, automatic: true };
+  if (status?.state === "face") return { type: "portrait", name: null, automatic: true, pending: true };
+  if (status?.state === "refused" || status?.state === "unusable") {
+    return { type: "portrait-problem", name: null, message: status.message || null, retry: Boolean(status.retry) };
+  }
   return { type: null, name: null };
+}
+
+/** Seedance (BytePlus) video: the only model that sends a face as a portrait. */
+export function sendsPortraits(state) {
+  return state.mode === "video" && isProviderModel(state.model, "byteplus");
+}
+
+/** The server's answer for this reference as far as the current model uses it: a Gallery portrait always shows, while a
+ * face that becomes a portrait, or one the portrait service refused, matters only to Seedance (BytePlus) video. */
+export function referencePortraitStatus(state, ref) {
+  const status = state.referencePortraits?.[ref];
+  if (!status) return null;
+  return status.state === "portrait" || sendsPortraits(state) ? status : null;
+}
+
+/** Badge tooltip for a portrait reference; only Seedance video is told the face is sent as a portrait. */
+export function portraitBadgeTitle(source, asPortrait = false) {
+  if (source.pending) return "A face: it is sent as a portrait for the person's identity when you generate";
+  if (source.name) return `Portrait Gallery: ${source.name}`;
+  return source.automatic && asPortrait ? "In the Portrait Gallery: sent as a portrait for the person's identity" : "From the Portrait Gallery";
 }
 
 function withReferenceRequestToken(url) {
@@ -1508,6 +1537,29 @@ export function ReferenceStrip({ store: s, insertTag, audioProblem }) {
   const ids = s.referenceIds?.length === imageRefs.length ? s.referenceIds : imageRefs.map((_, i) => `legacy-reference-${i}`);
   const visibleIds = preview?.ids || ids;
   const totalCount = imageRefs.length + videoRefs.length + audioRefs.length;
+  const [retrying, setRetrying] = useState(null);
+
+  // How each image goes to Seedance is judged by its bytes on the server. Ask when the images change and when the window
+  // regains focus, and every little while until each answer is settled (a new face is judged by its first generation).
+  // Gallery picks and materials already say what they are.
+  const lookupRefs = imageRefs.filter((ref, idx) => lookupableReference(ref) && referenceSource(ref, s.referenceKinds?.[idx]).type === null);
+  const lookupKey = lookupRefs.join("\n");
+  const unsettled = lookupRefs.some((ref) => referenceLookupUnsettled(s.referencePortraits?.[ref]));
+  const loadReferencePortraits = s.loadReferencePortraits;
+  useEffect(() => {
+    if (!lookupKey || !loadReferencePortraits) return undefined;
+    const refs = lookupKey.split("\n");
+    const ask = () => {
+      if (typeof document === "undefined" || !document.hidden) void loadReferencePortraits(refs);
+    };
+    ask();
+    window.addEventListener("focus", ask);
+    const timer = unsettled ? setInterval(ask, REFERENCE_LOOKUP_REFRESH_MS) : null;
+    return () => {
+      window.removeEventListener("focus", ask);
+      if (timer) clearInterval(timer);
+    };
+  }, [lookupKey, unsettled, loadReferencePortraits]);
 
   const focusCard = (id) => requestAnimationFrame(() => {
     const card = Array.from(strip.current?.querySelectorAll('[data-reference-id]') || []).find((el) => el.dataset.referenceId === id);
@@ -1626,7 +1678,7 @@ export function ReferenceStrip({ store: s, insertTag, audioProblem }) {
     ...visibleIds.map((id) => {
       const idx = ids.indexOf(id);
       const tag = s.referenceTags?.[idx] || `@img${idx + 1}`;
-      const source = referenceSource(imageRefs[idx], s.referenceKinds?.[idx], s.portraits?.items);
+      const source = referenceSource(imageRefs[idx], s.referenceKinds?.[idx], s.portraits?.items, referencePortraitStatus(s, imageRefs[idx]));
       const label = s.referenceLabels?.[idx] || source.name || (source.type === "portrait" ? "Portrait" : `Reference ${idx + 1}`);
       return {
         id: `img:${id}`,
@@ -1669,6 +1721,18 @@ export function ReferenceStrip({ store: s, insertTag, audioProblem }) {
     }),
   ];
   const activeLightboxAsset = lightboxState ? lightboxAssets.find((a) => a.id === lightboxState.key) || lightboxAssets[0] : null;
+  // Faces that cannot go as portraits, in strip order, each with the reason and (when it can help) a way to try again.
+  const portraitProblems = ids.flatMap((id, idx) => {
+    const ref = imageRefs[idx];
+    const source = referenceSource(ref, s.referenceKinds?.[idx], s.portraits?.items, referencePortraitStatus(s, ref));
+    return source.type === "portrait-problem" ? [{ id, ref, tag: s.referenceTags?.[idx] || `@img${idx + 1}`, message: source.message, retry: source.retry }] : [];
+  });
+  const retryPortrait = async (ref) => {
+    setRetrying(ref);
+    const result = await s.retryReferencePortrait(ref);
+    setRetrying(null);
+    if (!result.ok) notify(result.error);
+  };
   const activeIndex = preview ? ids.indexOf(preview.id) : -1;
 
   return <div className="mb-1.5" aria-label="Attached references">
@@ -1699,7 +1763,7 @@ export function ReferenceStrip({ store: s, insertTag, audioProblem }) {
       {visibleIds.map((id, i) => {
         const sourceIndex = ids.indexOf(id);
         const tag = s.referenceTags?.[sourceIndex] || `@img${sourceIndex + 1}`;
-        const source = referenceSource(imageRefs[sourceIndex], s.referenceKinds?.[sourceIndex], s.portraits?.items);
+        const source = referenceSource(imageRefs[sourceIndex], s.referenceKinds?.[sourceIndex], s.portraits?.items, referencePortraitStatus(s, imageRefs[sourceIndex]));
         const label = s.referenceLabels?.[sourceIndex] || source.name || (source.type === "portrait" ? "Portrait" : `Reference ${sourceIndex + 1}`);
         return <div key={id} data-reference-id={id} data-reference-media="image" data-reference-position={i + 1}
           onKeyDown={(e) => { if (e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); move(id, sourceIndex + (e.key === "ArrowLeft" ? -1 : 1)); } }}
@@ -1716,14 +1780,20 @@ export function ReferenceStrip({ store: s, insertTag, audioProblem }) {
                 openLightbox(`img:${id}`, e.currentTarget);
               }}
               className={cn("relative block h-full w-full cursor-grab select-none overflow-hidden rounded-[7px] [-webkit-touch-callout:none] focus-visible:outline-brand active:cursor-grabbing", preview?.id === id ? "touch-none" : "touch-pan-x")}>
-              <ReferenceThumbnail src={referenceThumbnailUrl(imageRefs[sourceIndex], s.portraits?.items)} alt={label} portrait={source.type === "portrait"} className="h-full w-full object-cover" />
+              <ReferenceThumbnail src={referenceThumbnailUrl(imageRefs[sourceIndex], s.portraits?.items)} alt={label} portrait={source.type === "portrait" && !source.automatic} className="h-full w-full object-cover" />
               <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-black/75 px-0.5 text-center font-mono text-[9px] font-semibold leading-[14px] text-mention">{tag}</span>
             </button>
             <button type="button" aria-label={`Insert ${tag}`} onClick={(e) => { e.stopPropagation(); insertTag?.(tag); }} className="sr-only focus:not-sr-only focus:absolute focus:inset-x-0 focus:bottom-0 focus:z-20 focus:bg-ink-950 focus:text-[9px] focus:text-mention">Insert {tag}</button>
             {source.type === "portrait" && (
-              <span data-reference-source="portrait" title={source.name ? `Portrait Gallery: ${source.name}` : "From the Portrait Gallery"}
+              <span data-reference-source="portrait" title={portraitBadgeTitle(source, sendsPortraits(s))}
                 className="pointer-events-none absolute left-0.5 top-0.5 grid h-3.5 w-3.5 place-items-center rounded-full bg-brand text-black shadow-sm">
                 <UserRound className="h-2 w-2" />
+              </span>
+            )}
+            {source.type === "portrait-problem" && (
+              <span data-reference-source="portrait-problem" title={source.message || "This face couldn't be prepared as a portrait."}
+                className="pointer-events-none absolute left-0.5 top-0.5 grid h-3.5 w-3.5 place-items-center rounded-full bg-amber-400 text-black shadow-sm">
+                <AlertCircle className="h-2.5 w-2.5" />
               </span>
             )}
             {source.type === "material" && (
@@ -1846,6 +1916,22 @@ export function ReferenceStrip({ store: s, insertTag, audioProblem }) {
         );
       })}
     </div>
+    {portraitProblems.length > 0 && (
+      <ul data-testid="reference-portrait-problems" aria-label="References that can't be portraits" className="mt-0.5 space-y-1 px-1">
+        {portraitProblems.map((problem) => (
+          <li key={problem.id} data-reference-problem={problem.tag} className="flex min-w-0 items-start gap-1.5 rounded-lg border border-amber-400/35 bg-amber-400/10 px-2 py-1.5 text-[11px] leading-4 text-amber-100">
+            <AlertCircle aria-hidden="true" className="mt-0.5 h-3 w-3 shrink-0 text-amber-300" />
+            <span className="min-w-0 flex-1 break-words"><span className="font-mono font-semibold text-mention">{problem.tag}</span> {problem.message || "This face couldn't be prepared as a portrait."}</span>
+            {problem.retry && (
+              <button type="button" disabled={retrying === problem.ref} onClick={() => retryPortrait(problem.ref)}
+                className="shrink-0 rounded px-1 font-medium text-amber-200 underline-offset-2 hover:underline focus-visible:outline-brand disabled:opacity-50">
+                {retrying === problem.ref ? "Trying…" : "Try again"}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    )}
     {preview && createPortal(<div aria-hidden="true" className="pointer-events-none fixed z-[100] w-14 rounded-lg border-2 border-mention bg-ink-800 p-0.5 shadow-xl" style={{ left: preview.x - 28, top: preview.y - 56 }}>
       <ReferenceThumbnail src={referenceThumbnailUrl(imageRefs[activeIndex], s.portraits?.items)} alt="Reference" className="h-12 w-full rounded object-cover" />
       <span className="block text-center text-[10px] text-mention">#{preview.ids.indexOf(preview.id) + 1}</span>

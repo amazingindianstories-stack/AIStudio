@@ -10,7 +10,7 @@ async function withStore(run) {
   const fetchBefore = globalThis.fetch;
   const calls = [];
   try {
-    useStore.setState({ portraitGalleryOpen: false, portraits: { enabled: null, items: [], next: null, loading: false, loadingMore: false, error: null, query: "" }, portraitUploads: [] });
+    useStore.setState({ portraitGalleryOpen: false, portraits: { enabled: null, items: [], next: null, loading: false, loadingMore: false, error: null, query: "" }, portraitUploads: [], referencePortraits: {} });
     await run((handler) => { globalThis.fetch = async (url, init = {}) => { calls.push({ url: String(url), init }); return handler(String(url), init); }; }, calls);
   } finally {
     globalThis.fetch = fetchBefore;
@@ -262,5 +262,65 @@ test("attachPortraitsToComposer keeps clip portraits within the model's referenc
 
     useStore.setState({ ...empty, model: "Seedance 2.5" });
     assert.deepEqual(useStore.getState().attachPortraitsToComposer(four), { ok: true, count: 4 });
+  });
+});
+
+test("reference answers are keyed by reference, and an older answer never overwrites a newer one", async () => {
+  await withStore(async (stub, calls) => {
+    const a = "/api/media/uploads/image-reference/a";
+    const b = "/api/media/uploads/image-reference/b";
+    let releaseFirst;
+    const first = new Promise((resolve) => { releaseFirst = resolve; });
+    stub(async () => {
+      if (calls.length === 1) {
+        await first;
+        return json({ references: [{ reference: a, state: "unknown" }, { reference: b, state: "unknown" }] });
+      }
+      return json({ references: [{ reference: a, state: "portrait", portrait: { id: "p", state: "ready" } }] });
+    });
+    const older = useStore.getState().loadReferencePortraits([a, b, "asset://x"]);
+    await useStore.getState().loadReferencePortraits([a]);
+    releaseFirst();
+    await older;
+    assert.equal(calls[0].url, `/api/portraits/references?ref=${encodeURIComponent(a)}&ref=${encodeURIComponent(b)}`);
+    assert.equal(calls[0].init.cache, "no-store");
+    const answers = useStore.getState().referencePortraits;
+    assert.equal(answers[a].state, "portrait", "the later answer for a stands");
+    assert.equal(answers[b].state, "unknown", "b was only asked by the older request, so its answer applies");
+  });
+});
+
+test("no lookup while portraits are off, and a 404 or failure keeps what is known", async () => {
+  await withStore(async (stub, calls) => {
+    const a = "/api/media/uploads/image-reference/a";
+    useStore.setState({ referencePortraits: { [a]: { reference: a, state: "face" } } });
+    stub(() => json({ error: "PORTRAITS_DISABLED" }, 404));
+    await useStore.getState().loadReferencePortraits(["asset://only"]);
+    assert.equal(calls.length, 0, "nothing the server can judge");
+    await useStore.getState().loadReferencePortraits([a]);
+    stub(() => json({ error: "boom" }, 500));
+    await useStore.getState().loadReferencePortraits([a]);
+    assert.equal(useStore.getState().referencePortraits[a].state, "face");
+    useStore.setState({ portraits: { ...useStore.getState().portraits, enabled: false } });
+    await useStore.getState().loadReferencePortraits([a]);
+    assert.equal(calls.length, 2, "a disabled gallery is not asked");
+  });
+});
+
+test("trying a refused face again stores the new answer, and a failure says why", async () => {
+  await withStore(async (stub, calls) => {
+    const a = "/api/media/uploads/image-reference/a";
+    useStore.setState({ referencePortraits: { [a]: { reference: a, state: "refused", retry: true } } });
+    stub(() => json({ reference: { reference: a, state: "face", retry: false } }));
+    assert.deepEqual(await useStore.getState().retryReferencePortrait(a), { ok: true });
+    assert.equal(calls[0].url, "/api/portraits/references/retry");
+    assert.equal(calls[0].init.method, "POST");
+    assert.deepEqual(JSON.parse(calls[0].init.body), { reference: a });
+    assert.equal(useStore.getState().referencePortraits[a].state, "face");
+    stub(() => json({ error: "NOT_FOUND", message: "That reference is not stored here." }, 404));
+    const failed = await useStore.getState().retryReferencePortrait(a);
+    assert.equal(failed.ok, false);
+    assert.ok(failed.error);
+    assert.equal(useStore.getState().referencePortraits[a].state, "face");
   });
 });

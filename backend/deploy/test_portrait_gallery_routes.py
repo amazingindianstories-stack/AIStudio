@@ -15,7 +15,8 @@ ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 class PortraitGalleryRouteTests(SimpleTestCase):
     def test_gallery_routes_pass_the_gateway_on_every_method_they_use(self):
         for method, path in (('GET', '/api/portraits'), ('HEAD', '/api/portraits'), ('POST', '/api/portraits'), ('PATCH', f'/api/portraits/{ID}'),
-                             ('POST', '/api/portraits/delete'), ('GET', '/api/assets/portraits'), ('POST', '/api/assets/portraits/upload')):
+                             ('POST', '/api/portraits/delete'), ('GET', '/api/portraits/references'), ('POST', '/api/portraits/references/retry'),
+                             ('GET', '/api/assets/portraits'), ('POST', '/api/assets/portraits/upload')):
             for flags in ((True, True), (False, False)):
                 self.assertTrue(gateway.allowed(method, path, *flags), (method, path, flags))
 

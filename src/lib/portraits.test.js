@@ -16,6 +16,10 @@ import {
   portraitAttachable,
   portraitNameFromFile,
   portraitPollDelay,
+  REFERENCE_LOOKUP_MAX,
+  lookupableReference,
+  referenceLookupQuery,
+  referenceLookupUnsettled,
   runPool,
   sortPortraits,
 } from "./portraits.js";
@@ -179,4 +183,26 @@ test("a video portrait uses its clip and poster; an image portrait its image", (
   assert.equal(portraitPosterUrl(still), still.imageUrl);
   assert.equal(portraitAttachable(clip), true);
   assert.equal(portraitAttachable({ ...clip, state: "unusable" }), false);
+});
+
+test("reference lookups ask only about stored media, once each, in order and at most 50", () => {
+  assert.equal(lookupableReference("/api/media/uploads/image-reference/a"), true);
+  assert.equal(lookupableReference("https://tos.example/a.png?sig=1"), true);
+  for (const ref of ["asset://asset-1", "data:image/png;base64,AA", "blob:http://x/1", "", null, "x".repeat(2049)]) {
+    assert.equal(lookupableReference(ref), false, String(ref).slice(0, 20));
+  }
+  assert.equal(referenceLookupQuery(["/api/media/b?x=1&y", "asset://a", "/api/media/a", "/api/media/b?x=1&y"]),
+    "ref=%2Fapi%2Fmedia%2Fb%3Fx%3D1%26y&ref=%2Fapi%2Fmedia%2Fa");
+  assert.equal(referenceLookupQuery(["asset://a"]), "");
+  assert.equal(referenceLookupQuery(undefined), "");
+  const many = Array.from({ length: 60 }, (_, i) => `/api/media/r${i}`);
+  assert.equal(new URLSearchParams(referenceLookupQuery(many)).getAll("ref").length, REFERENCE_LOOKUP_MAX);
+});
+
+test("a reference answer is settled once it is judged and any portrait is ready", () => {
+  assert.equal(referenceLookupUnsettled(undefined), true);
+  assert.equal(referenceLookupUnsettled({ state: "unknown" }), true);
+  assert.equal(referenceLookupUnsettled({ state: "portrait", portrait: { state: "preparing" } }), true);
+  assert.equal(referenceLookupUnsettled({ state: "portrait", portrait: { state: "ready" } }), false);
+  for (const state of ["face", "none", "refused", "unusable", "untracked"]) assert.equal(referenceLookupUnsettled({ state }), false, state);
 });
