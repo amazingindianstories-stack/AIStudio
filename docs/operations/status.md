@@ -39,10 +39,11 @@ by side.
 Release order:
 
 1. Run the migrations.
-2. Deploy api, generation, scheduler, mcp and agent.
+2. Deploy api, generation, scheduler, mcp and agent. Note the epoch ms at which the new generation worker went live.
 3. Deploy the frontend.
-4. Run `manage.py reconcile_generation_costs` as a dry run, and have the owner review the summary.
-5. Run it with `--apply`.
+4. Run `manage.py reconcile_generation_costs --before <that epoch ms>` as a dry run, and have the owner review the
+   summary, which prints the cutoff it used.
+5. Run it again with the same `--before` and `--apply`.
 
 Correction to the 2026-10-28 release entry below: production api and generation run with `VEEVEE_OMNIHUMAN=1`. OmniHuman
 cost now comes from the rate table at 7 cents per output second, the BytePlus list price

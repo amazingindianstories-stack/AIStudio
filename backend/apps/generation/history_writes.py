@@ -61,7 +61,7 @@ def keep_cost(item, actor_id):
         generation_id=item.id, user_id=item.user_id, kind=item.kind, model=item.model, provider_model=provider_model_id(item.model),
         status=item.status, resolution=item.resolution, duration=item.duration, task_id=item.task_id,
         cost_cents=item.cost_cents or 0, price_cents=item_price(item), cost_basis=item.cost_basis,
-        provider_usage=item.provider_usage, created_via=item.created_via, mcp_token_id=item.mcp_token_id,
+        provider_usage=item.provider_usage, created_via=item.created_via, mcp_token_id=item.mcp_token_id, mcp_client_id=item.mcp_client_id,
         created_at=item.created_at, billed_at=item.completed_at or item.submitted_at or item.created_at,
         deleted_at=now_ms(), deleted_by=actor_id)
 

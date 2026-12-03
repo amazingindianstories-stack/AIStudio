@@ -241,6 +241,15 @@ class CoordinatorTests(TransactionTestCase):
         self.assertEqual(Generation.objects.get(pk=stale.id).status, 'failed')
         self.assertEqual(Generation.objects.get(pk=remote.id).status, 'running')
 
+    def test_a_stale_video_whose_submission_may_have_been_billed_is_never_recorded_free(self):
+        unsent = self.job(kind='video', status='running', updated_at=1, cost_cents=106)
+        uncertain = self.job(kind='video', status='running', updated_at=1, cost_cents=106, provider_status=admission.SUBMISSION_UNCERTAIN)
+        self.assertEqual(admission.reap_stale_running_images(now=2000000), 2)
+        self.assertEqual(Generation.objects.filter(pk=unsent.id).values_list('status', 'cost_cents', 'cost_basis').get(),
+                         ('failed', 0, 'not_billed'))
+        self.assertEqual(Generation.objects.filter(pk=uncertain.id).values_list('status', 'cost_cents', 'cost_basis', 'provider_status').get(),
+                         ('failed', 106, 'billing_unconfirmed', admission.SUBMISSION_UNCERTAIN))
+
     def test_distributed_lease_concurrency_and_expired_reclamation(self):
         results = self.race([lambda owner=owner: leases.claim('lease:test', owner, now=1, ttl_ms=10)
                              for owner in ('first', 'second')])

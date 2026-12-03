@@ -177,6 +177,7 @@ class DeletedGenerationCost(models.Model):
     provider_usage = models.JSONField(null=True)
     created_via = models.TextField(null=True)
     mcp_token_id = models.UUIDField(null=True)
+    mcp_client_id = models.UUIDField(null=True)
     created_at = models.BigIntegerField()
     billed_at = models.BigIntegerField()
     deleted_at = models.BigIntegerField()

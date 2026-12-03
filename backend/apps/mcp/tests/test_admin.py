@@ -110,6 +110,28 @@ class AdminToolTests(McpCase):
             self.assert_tool_error(self.call(self.raw, 'admin_spend_report', arguments), errors.INVALID_INPUT)
         self.assertFalse(ActivityLog.objects.filter(action='mcp_tool_call').exists())     # reads are not audited
 
+    def test_spend_report_keeps_counting_deleted_jobs_except_free_ones(self):
+        from apps.generation.history_writes import keep_cost
+        claude = self.client_row()
+        mcp = dict(created_via='mcp', mcp_client_id=claude.id, mcp_token_id=uuid.uuid4())
+        rows = [self.generation(cost_cents=60, cost_basis='reconciled', **mcp),
+                self.generation(cost_cents=30, status='failed', cost_basis='billing_unconfirmed', **mcp),
+                self.generation(cost_cents=0, status='failed', cost_basis='not_billed', **mcp),
+                self.generation(cost_cents=45, status='cancelled', cost_basis='cancelled_before_submission', **mcp)]
+        self.generation(cost_cents=100, cost_basis='reconciled')                                    # web, kept
+        for row in rows:
+            keep_cost(row, self.admin.id)
+            row.delete()
+        clock = patch.object(tool, 'now_ms', return_value=self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        report = self.call(self.raw, 'admin_spend_report', {'groupBy': 'client'}).structured_content
+        self.assertEqual(report['totals'], {'count': 5, 'costCents': 160, 'reconciledCostCents': 160, 'estimatedCostCents': 0,
+                                            'unconfirmedCostCents': 30, 'priceCents': 160, 'activeCount': 0, 'mcpCount': 4,
+                                            'mcpCostCents': 60, 'mcpBookedCents': 90})
+        self.assertEqual([(row['key'], row['count'], row['costCents'], row['mcpBookedCents']) for row in report['rows']],
+                         [('web', 1, 100, 0), (str(claude.id), 4, 60, 90)])
+
     def test_spend_report_booked_cents_agree_with_get_account(self):
         # The self-test gap: a cancelled Seedance draft whose billing is unconfirmed counts against the agent caps (and in
         # get_account) but not in the succeeded-only cost columns. mcpBookedCents sums exactly what get_account sums.

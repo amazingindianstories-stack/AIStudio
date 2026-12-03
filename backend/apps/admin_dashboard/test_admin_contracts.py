@@ -175,6 +175,20 @@ class AdminContractTests(TransactionTestCase):
         self.assertNotIn('private',json.dumps(result))
         self.assertEqual(Pricing.objects.get(pk='Nano Banana Pro').unit_cost_cents,777)
 
+    def test_per_user_totals_keep_deleted_jobs_except_free_ones(self):
+        from apps.generation.history_writes import keep_cost
+        self.generation(cost_cents=30,cost_basis='reconciled')
+        rows=[self.generation(cost_cents=20,cost_basis='reconciled'),
+              self.generation(cost_cents=900,status='failed',cost_basis='billed_failed'),
+              self.generation(cost_cents=70,status='failed',cost_basis='billing_unconfirmed'),
+              self.generation(cost_cents=0,status='failed',cost_basis='not_billed')]
+        for row in rows:
+            keep_cost(row,fixtures.UID)
+            row.delete()
+        user=self.client.get('/api/admin/data').json()['users'][0]
+        self.assertEqual((user['genCount'],user['costCents'],user['reconciledCostCents'],user['estimatedCostCents'],
+                          user['unconfirmedCostCents'],user['priceCents']),(1,950,950,0,70,950))
+
     def test_logs_sql_preview_keyset_totals_and_csv_evidence(self):
         moment=1700000000000
         for i in range(3): self.generation(id=uuid.UUID(int=i+1),created_at=moment,prompt='x'*305+' literal %_\\',cost_cents=5,flagged=True,flagged_at=moment,flag_reason='reason,"quoted"\rline',judge_score={'identity':42})

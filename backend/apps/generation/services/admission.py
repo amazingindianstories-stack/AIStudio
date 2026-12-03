@@ -112,7 +112,7 @@ def reap_stale_running_images(*, now=None):
         Q(worker_lease_until__isnull=True) | Q(worker_lease_until__lte=now)).filter(
         Q(kind__in=('image', 'video', 'text')))
     # A row that died between the provider's acceptance and its receipt may be billed: keep the marker the delete and retry flows read.
-    uncertain = stale.filter(provider_status=SUBMISSION_PENDING).update(
+    uncertain = stale.filter(provider_status__in=(SUBMISSION_PENDING, SUBMISSION_UNCERTAIN)).update(
         status='failed', provider_status=SUBMISSION_UNCERTAIN, completed_at=now, updated_at=now, cost_basis=cost_basis.BILLING_UNCONFIRMED,
         error='Generation timed out - the server process was interrupted. It may still have been accepted by the provider; check before retrying.')
     from .audio_submission import reap_stale_audio

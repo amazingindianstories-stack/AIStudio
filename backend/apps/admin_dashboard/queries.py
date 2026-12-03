@@ -155,7 +155,12 @@ def dashboard(request):
         overrides = {}
         for row in UserLimit.objects.filter(key__in=USER_LIMITS):
             overrides.setdefault(str(row.user_id), {})[row.key] = parse(row.value, LIMITS[row.key])
+        # Deleted jobs keep counting in their user's cost through their tombstones; genCount is the live rows.
         per_user = {str(row['user_id']): row for row in query('SELECT user_id,' + COST + ' FROM generations GROUP BY user_id')}
+        for row in query('SELECT user_id,' + COST + ' FROM deleted_generation_costs GROUP BY user_id'):
+            totals = per_user.setdefault(str(row['user_id']), {'count': 0})
+            for key in ('cost', 'reconciled', 'estimated', 'unconfirmed', 'price'):
+                totals[key] = totals.get(key, 0) + row[key]
         from apps.mcp_auth.views import admin_summary
         agents = admin_summary()
         users = []

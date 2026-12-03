@@ -5,8 +5,9 @@ one row per transaction, and keeps every change in generation_cost_adjustments (
 and after, under the run's id); ``--revert RUN_ID --apply`` puts a run's rows back where nobody has changed them since.
 Rerunning is safe: a row with an applied adjustment is never adjusted again until that run is reverted.
 
-Only rows written before this release are read (price_margin_bps is null: the generation_user_price trigger stamps a
-margin on every row inserted after migration 0015), and a row is changed only when its new cost is certain:
+Only rows created before ``--before`` (epoch ms, required) are read: the moment the new generation worker went live.
+Until then the old code was still writing and settling jobs at the old prices, also after migration 0015 had run. A row
+is changed only when its new cost is certain:
 
     seedance_25_1080p   Seedance 2.5 1080p jobs were reconciled at the 720p token rates. ModelArk bills whole frames
                         (width x height / 1024 tokens each), and the stored cost (the old rate, half up) pins the
@@ -16,22 +17,20 @@ margin on every row inserted after migration 0015), and a row is changed only wh
     seedream_55_tiers   Seedream 5.5 outputs were priced flat at the 1K rate. The stored cost and the base and layer
                         sizes pin each possible reference count; the row is repriced at the pixel tiers only when every
                         consistent count (and every aspect ratio at the row's resolution) gives the same cents.
-    seedance_estimate   Seedance jobs that never reconciled kept the old per-second placeholder estimate (2.0 always).
-                        A job without a reference clip, with its resolution and length recorded, gets the token
-                        estimate this release records for the same request; it stays ``estimated``. A clip's length
-                        is not recorded, so those rows are left alone.
     not_billed          Failed jobs the provider certainly did not bill: it refused every submission with a 4xx other
                         than 408, the request never left Veevee, or a single Seedance task reported ``failed``. Cost 0.
-    billing_unconfirmed Other failed ByteDance jobs keep their estimate (re-estimated as above when it can be), labelled
-                        as unconfirmed so the totals show them apart; the billing resolver (cost_resolution) settles the
-                        recent Seedance ones.
+    billing_unconfirmed Other failed ByteDance jobs keep their stored cents, only labelled as unconfirmed so the totals
+                        show them apart; the billing resolver (cost_resolution) settles the recent Seedance ones.
+
+Seedance jobs that never reconciled keep the old per-second placeholder estimate: their billed cost is unknown, so no
+estimate replaces it.
 
 The old rates are read from the pricing rows those jobs were priced with (the published list prices when a row is
 missing). The new ones come from the rate table at each job's own time. Production runs it as a release step.
 
 Examples:
-    python backend/manage.py reconcile_generation_costs
-    python backend/manage.py reconcile_generation_costs --apply
+    python backend/manage.py reconcile_generation_costs --before <epoch ms>
+    python backend/manage.py reconcile_generation_costs --before <epoch ms> --apply
     python backend/manage.py reconcile_generation_costs --revert <run id> --apply
 """
 import itertools
@@ -46,7 +45,7 @@ from django.db import transaction
 
 from apps.common.leases import now_ms
 from apps.generation import cost_basis, provider_cost, provider_errors, seedance_specs
-from apps.generation.model_registry import capability, model_definition
+from apps.generation.model_registry import capability
 from apps.generation.models import Generation, GenerationCostAdjustment
 from apps.generation.providers.seedream import SEEDREAM_SIZES
 from apps.generation.services.cost_resolution import maybe_best_of
@@ -57,10 +56,6 @@ FIELDS = ('cost_cents', 'cost_basis', 'provider_usage')
 # The list prices the old pricing rows were seeded with, for a database that never stored them.
 OLD_DEFAULTS = {'Seedance 2.5 · per-token': 1070, 'Seedance 2.5 · per-token (video input)': 640,
                 'Seedream 5.5': 2000, 'Seedream 5.5 · input image': 800}
-
-
-# Seedance models whose unreconciled rows are re-estimated (2.0 Mini rows ran on another provider model).
-REESTIMATED = {'seedance', 'seedance-25'}
 
 
 class Skip(Exception):
@@ -121,25 +116,6 @@ def seedance_25_1080p(item, old):
     return {'cost_cents': cost, 'cost_basis': cost_basis.RECONCILED, 'provider_usage': item.provider_usage}
 
 
-def reestimate(item):
-    """This release's estimate for a Seedance row without a reference clip, or None when the row does not record
-    everything it needs."""
-    if item.reference_videos or type(item.duration) is not int or item.duration <= 0:
-        return None
-    return provider_cost.seedance_estimate(item.model, resolution=item.resolution, duration=item.duration,
-                                           ratio=None if adaptive(item) else item.aspect_ratio, video_input=False,
-                                           rates=provider_cost.Rates(item.model, job_time(item)))
-
-
-def seedance_estimate(item, old):
-    if item.reference_videos:
-        raise Skip('the reference clip length is not recorded')
-    cost = reestimate(item)
-    if cost is None:
-        raise Skip('the output length is not recorded')
-    return {'cost_cents': cost, 'cost_basis': cost_basis.ESTIMATED, 'provider_usage': item.provider_usage}
-
-
 def seedream_55_tiers(item, old):
     sizes = SEEDREAM_SIZES.get(item.resolution)
     if not sizes:
@@ -180,18 +156,14 @@ def failed_cost(item, old):
     single = provider_cost.reconciles_from_tokens(item.model) and item.task_id and not item.candidate_task_ids and not maybe_best_of(item)
     if single and item.provider_status == 'failed':
         return 'not_billed', free
-    try:
-        cost = reestimate(item) if (model_definition(item.model) or {}).get('id') in REESTIMATED else None
-    except ValueError:
-        cost = None
-    return 'billing_unconfirmed', {'cost_cents': item.cost_cents if cost is None else cost,
-                                   'cost_basis': cost_basis.BILLING_UNCONFIRMED, 'provider_usage': item.provider_usage}
+    return 'billing_unconfirmed', {'cost_cents': item.cost_cents, 'cost_basis': cost_basis.BILLING_UNCONFIRMED,
+                                   'provider_usage': item.provider_usage}
 
 
-def candidates():
+def candidates(before):
     """(category, rows, plan) per correction; ``plan(item, old)`` returns (category, after) or raises Skip."""
     adjusted = GenerationCostAdjustment.objects.filter(reverted_at__isnull=True).values('generation_id')
-    rows = Generation.objects.filter(price_margin_bps__isnull=True).exclude(id__in=adjusted).order_by('created_at', 'id')
+    rows = Generation.objects.filter(created_at__lt=before).exclude(id__in=adjusted).order_by('created_at', 'id')
     by_id = lambda wanted: [model['name'] for model in _registry() if model.get('id') in wanted]
     priced = [model['name'] for model in _registry() if provider_cost.priced(model['name'])]
     return [
@@ -201,8 +173,6 @@ def candidates():
         ('seedream_55_tiers', rows.filter(model__in=by_id({'seedream-5-5'}), status='succeeded', cost_basis=cost_basis.ESTIMATED,
                                           provider_usage__isnull=True),
          lambda item, old: ('seedream_55_tiers', seedream_55_tiers(item, old))),
-        ('seedance_estimate', rows.filter(model__in=by_id(REESTIMATED), status='succeeded', cost_basis=cost_basis.ESTIMATED),
-         lambda item, old: ('seedance_estimate', seedance_estimate(item, old))),
         ('failed', rows.filter(model__in=priced, status='failed', cost_basis=cost_basis.ESTIMATED, cost_cents__gt=0), failed_cost),
     ]
 
@@ -220,17 +190,21 @@ class Command(BaseCommand):
     help = 'Correct pre-release ByteDance generation costs where the new cost is certain (dry run unless --apply).'
 
     def add_arguments(self, parser):
+        parser.add_argument('--before', type=int, metavar='EPOCH_MS',
+                            help='Required: only rows created before this moment (when the new generation worker went live).')
         parser.add_argument('--apply', action='store_true', help='Write the corrections. Without it nothing is changed.')
         parser.add_argument('--revert', metavar='RUN_ID', help='Put back the rows a run changed (with --apply).')
         parser.add_argument('--show-rows', action='store_true', help='Print one line per row that would change or was skipped.')
 
-    def handle(self, *args, apply, revert, show_rows, **options):
+    def handle(self, *args, before, apply, revert, show_rows, **options):
         if revert:
             return self.revert(revert, apply=apply, show_rows=show_rows)
-        old = old_rates()
         run_id, now = uuid4(), now_ms()
+        if before is None or not 0 < before <= now:
+            raise CommandError('--before needs the epoch ms at which the new generation worker went live (not in the future).')
+        old = old_rates()
         changes, skips, delta = Counter(), Counter(), Counter()
-        for group, rows, plan in candidates():
+        for group, rows, plan in candidates(before):
             for item in rows.iterator(chunk_size=500):
                 try:
                     category, after = plan(item, old)
@@ -239,28 +213,29 @@ class Command(BaseCommand):
                     if show_rows:
                         self.stdout.write(f'skip   {item.id} {group}: {reason}')
                     continue
-                before = state(item)
-                if after == before:
+                previous = state(item)
+                if after == previous:
                     continue
-                if apply and not self.write(item, before, after, category, run_id, now):
+                if apply and not self.write(item, previous, after, category, run_id, now, before):
                     skips[f'{group}: changed while running'] += 1
                     continue
                 changes[category] += 1
-                delta[category] += after['cost_cents'] - before['cost_cents']
+                delta[category] += after['cost_cents'] - previous['cost_cents']
                 if show_rows:
-                    self.stdout.write(f'change {item.id} {category}: {before["cost_cents"]} -> {after["cost_cents"]} cents, '
-                                      f'{before["cost_basis"]} -> {after["cost_basis"]}')
-        self.stdout.write(json.dumps({'mode': 'apply' if apply else 'dry-run', 'runId': str(run_id) if apply and changes else None,
+                    self.stdout.write(f'change {item.id} {category}: {previous["cost_cents"]} -> {after["cost_cents"]} cents, '
+                                      f'{previous["cost_basis"]} -> {after["cost_basis"]}')
+        self.stdout.write(json.dumps({'mode': 'apply' if apply else 'dry-run', 'before': before,
+                                      'runId': str(run_id) if apply and changes else None,
                                       'changed': dict(changes), 'deltaCents': dict(delta), 'skipped': dict(skips)}, indent=2))
 
-    def write(self, item, before, after, category, run_id, now):
+    def write(self, item, previous, after, category, run_id, now, cutoff):
         with transaction.atomic():
-            changed = Generation.objects.filter(pk=item.id, cost_cents=before['cost_cents'], cost_basis=before['cost_basis'],
-                                                price_margin_bps__isnull=True).update(
+            changed = Generation.objects.filter(pk=item.id, created_at__lt=cutoff, cost_cents=previous['cost_cents'],
+                                                cost_basis=previous['cost_basis']).update(
                 **after, updated_at=max(now, item.updated_at + 1))
             if changed:
                 GenerationCostAdjustment.objects.create(run_id=run_id, generation_id=item.id, category=category,
-                                                        before=before, after=after, applied_at=now)
+                                                        before=previous, after=after, applied_at=now)
         return bool(changed)
 
     def revert(self, run_id, *, apply, show_rows):

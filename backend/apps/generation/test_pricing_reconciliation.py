@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test import SimpleTestCase, TestCase, TransactionTestCase
 
@@ -374,13 +374,17 @@ class BillingResolverTests(TestCase):
 
 
 class CorrectionCommandTests(TestCase):
+    def setUp(self):
+        self.cutoff = executor.now_ms() - HOUR
+
     def run_command(self, *args):
         out = io.StringIO()
-        call_command('reconcile_generation_costs', *args, stdout=out)
+        call_command('reconcile_generation_costs', *args, *(() if '--revert' in args else ('--before', str(self.cutoff))), stdout=out)
         text = out.getvalue()
         return json.loads(text[text.index('{'):])
 
     def rows(self):
+        old = {'created_at': self.cutoff - 1}
         made = {
             # 121 frames of 1920x1080 (245,025 tokens) were recorded at the 720p rate: 262.17 -> 262. At $11.70/M: 287.
             'seedance_1080p': generation(cost_cents=262, cost_basis=cost_basis.RECONCILED),
@@ -406,8 +410,12 @@ class CorrectionCommandTests(TestCase):
                                   provider_responses=[{'provider': 'seedream', 'phase': 'create', 'httpStatus': 408}]),
         }
         for item in made.values():
-            before_release(item)
-        made['after_release'] = generation(cost_cents=262, cost_basis=cost_basis.RECONCILED)
+            Generation.objects.filter(pk=item.pk).update(**old)
+        # Rows the old code wrote after migration 0015 carry a margin and are still corrected; the first is also from before it.
+        before_release(made['seedance_1080p'])
+        # Written at the cutoff: the new code priced it, so it stays as it is even though it looks like an old 1080p row.
+        made['after_release'] = generation(cost_cents=262, cost_basis=cost_basis.RECONCILED, created_at=self.cutoff)
+        made['after_release_failed'] = generation(status='failed', cost_cents=106, error=NOT_SENT_MESSAGE, created_at=self.cutoff)
         return made
 
     def state(self, item):
@@ -419,14 +427,15 @@ class CorrectionCommandTests(TestCase):
         snapshot = {name: self.state(item) for name, item in made.items()}
         dry = self.run_command()
         self.assertEqual(dry['mode'], 'dry-run')
+        self.assertEqual(dry['before'], self.cutoff)
         self.assertIsNone(dry['runId'])
         self.assertEqual({name: self.state(item) for name, item in made.items()}, snapshot)
         self.assertFalse(GenerationCostAdjustment.objects.exists())
 
         applied = self.run_command('--apply')
         self.assertEqual(applied['changed'], dry['changed'])
-        self.assertEqual(applied['changed'], {'seedance_25_1080p': 2, 'seedream_55_tiers': 1, 'seedance_estimate': 1,
-                                              'not_billed': 3, 'billing_unconfirmed': 2})
+        self.assertEqual(applied['before'], self.cutoff)
+        self.assertEqual(applied['changed'], {'seedance_25_1080p': 2, 'seedream_55_tiers': 1, 'not_billed': 3, 'billing_unconfirmed': 2})
         expected = {
             'seedance_1080p': (287, cost_basis.RECONCILED),
             'seedance_1080p_clip': (680, cost_basis.RECONCILED),
@@ -435,21 +444,23 @@ class CorrectionCommandTests(TestCase):
             'seedance_720p': (116, cost_basis.RECONCILED),
             'seedream_layers': (8, cost_basis.ESTIMATED),   # 3.5 + 2.0 + 2.0 + 0.8 = 8.3
             'seedream_1k': (2, cost_basis.ESTIMATED),
-            'seedance_20': (188, cost_basis.ESTIMATED),
+            'seedance_20': (98, cost_basis.ESTIMATED),
             'seedance_20_clip': (98, cost_basis.ESTIMATED),
             'refused': (0, cost_basis.NOT_BILLED),
             'not_sent': (0, cost_basis.NOT_BILLED),
             'task_failed': (0, cost_basis.NOT_BILLED),
-            'task_expired': (188, cost_basis.BILLING_UNCONFIRMED),
+            'task_expired': (98, cost_basis.BILLING_UNCONFIRMED),
             'timeout': (4, cost_basis.BILLING_UNCONFIRMED),
             'after_release': (262, cost_basis.RECONCILED),
+            'after_release_failed': (106, cost_basis.ESTIMATED),
         }
         self.assertEqual({name: self.state(item) for name, item in made.items()}, expected)
-        self.assertEqual(applied['deltaCents'], {'seedance_25_1080p': 25 + 58, 'seedream_55_tiers': 1, 'seedance_estimate': 90,
-                                                 'not_billed': -318, 'billing_unconfirmed': 90})
+        self.assertEqual(applied['deltaCents'], {'seedance_25_1080p': 25 + 58, 'seedream_55_tiers': 1, 'not_billed': -318,
+                                                 'billing_unconfirmed': 0})
         self.assertIn('seedance_25_1080p: no whole number of frames gives the stored cost', applied['skipped'])
         self.assertIn('seedance_25_1080p: may have been a best-of (its candidates were summed separately)', applied['skipped'])
-        self.assertIn('seedance_estimate: the reference clip length is not recorded', applied['skipped'])
+        self.assertEqual(GenerationCostAdjustment.objects.get(generation_id=made['task_expired'].id).after,
+                         {'cost_cents': 98, 'cost_basis': 'billing_unconfirmed', 'provider_usage': None})
         adjustment = GenerationCostAdjustment.objects.get(generation_id=made['seedance_1080p'].id)
         self.assertEqual((str(adjustment.run_id), adjustment.category, adjustment.before, adjustment.after),
                          (applied['runId'], 'seedance_25_1080p',
@@ -457,10 +468,17 @@ class CorrectionCommandTests(TestCase):
                           {'cost_cents': 287, 'cost_basis': 'reconciled', 'provider_usage': None}))
         made['seedance_1080p'].refresh_from_db()
         self.assertEqual(made['seedance_1080p'].price_cents, 287, 'the trigger reprices a corrected row')
+        made['seedance_1080p_clip'].refresh_from_db()
+        self.assertEqual((made['seedance_1080p_clip'].price_margin_bps, made['seedance_1080p_clip'].price_cents), (0, 680))
 
         again = self.run_command('--apply')
         self.assertEqual(again['changed'], {}, 'a corrected row is never corrected twice')
-        self.assertEqual(GenerationCostAdjustment.objects.count(), 9)
+        self.assertEqual(GenerationCostAdjustment.objects.count(), 8)
+
+    def test_the_cutoff_is_required_and_never_in_the_future(self):
+        for args in ((), ('--before', str(executor.now_ms() + HOUR)), ('--before', '0')):
+            with self.assertRaisesMessage(CommandError, '--before needs the epoch ms'):
+                call_command('reconcile_generation_costs', *args, '--apply', stdout=io.StringIO())
 
     def test_revert_restores_a_run_except_rows_changed_since(self):
         made = self.rows()
@@ -469,7 +487,7 @@ class CorrectionCommandTests(TestCase):
         # A row deleted since the run (its tombstone keeps the cost; the adjustment outlives it).
         GenerationCostAdjustment.objects.filter(generation_id=made['refused'].id).update(generation_id=uuid4())
         preview = self.run_command('--revert', run_id)
-        self.assertEqual(preview['revert'], {'reverted': 7, 'changed since': 1, 'deleted': 1})
+        self.assertEqual(preview['revert'], {'reverted': 6, 'changed since': 1, 'deleted': 1})
         self.assertEqual(self.state(made['seedance_1080p']), (287, cost_basis.RECONCILED), 'a revert without --apply changes nothing')
         self.assertEqual(self.run_command('--revert', run_id, '--apply')['revert'], preview['revert'])
         self.assertEqual(self.state(made['seedance_1080p']), (262, cost_basis.RECONCILED))

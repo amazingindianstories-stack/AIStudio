@@ -104,8 +104,9 @@ A row from before task ids were recorded that may have been a best-of is never s
 
 ## Deleted jobs
 
-Deleting a generation writes its cost, price and basis to `deleted_generation_costs` in the same transaction. Spend
-caps and admin totals keep counting it.
+Deleting a generation writes its cost, price and basis to `deleted_generation_costs` in the same transaction. Agent
+caps, the board AI monthly allowance, per-user admin totals and the MCP `admin_spend_report` keep counting it, with the
+same rules as a live row. The Overview shows it apart, as cost on deleted jobs.
 
 `GET /api/admin/provider-spend` (Admin, Pricing) sums recorded ByteDance cost by BytePlus product and by month in
 UTC+8, the bill's own month, with deleted jobs included. `?format=csv` downloads the same data to check against the
@@ -113,25 +114,28 @@ invoice.
 
 ## Correcting earlier rows
 
-`manage.py reconcile_generation_costs` corrects rows written before this pricing.
+`manage.py reconcile_generation_costs --before <epoch ms>` corrects rows written before this pricing.
 
+- `--before` is required: the moment the new generation worker went live. Only rows created before it are read or
+  written. Until then the old code was still pricing and settling jobs, also after the migrations had run, so the
+  margin the trigger stamps does not tell old rows apart. The summary prints the cutoff.
 - It is a dry run by default.
 - `--apply` writes, one row per transaction, and keeps a before/after audit row per change in
   `generation_cost_adjustments`.
 - `--revert RUN_ID --apply` restores a run, leaving rows anyone has changed since.
 
-It touches only rows whose new cost is certain:
+It changes a cost only when the new cost is certain:
 
 - Seedance 2.5 1080p jobs reconciled at the 720p rate. ModelArk bills whole frames (width x height / 1024 tokens
   each). The stored cost narrows the reported tokens to less than one frame, so it pins the frame count. A row is
   repriced only when every frame count and output size consistent with its cost gives the same new cost.
 - Seedream 5.5 outputs priced flat at the 1K rate, when every reference count and ratio consistent with the stored
   cost gives the same new cost.
-- Seedance jobs that never reconciled (Seedance 2.0 always) and kept the old per-second placeholder estimate. A job
-  without a reference clip gets the token estimate this release records for the same request, still `estimated`. A
-  clip's length is not recorded, so those rows are left alone.
 - Failed jobs the provider certainly did not bill (set to 0, `not_billed`).
-- Other failed ByteDance jobs keep their estimate (re-estimated as above when possible), labelled `billing_unconfirmed`.
+- Other failed ByteDance jobs keep their stored cents; only their basis changes, to `billing_unconfirmed`.
+
+Seedance jobs that never reconciled (Seedance 2.0 always) keep the old per-second placeholder estimate. Their billed
+cost is unknown, so no new estimate replaces it.
 
 The summary counts what changed and why other rows were skipped. It runs on production only as a release step, after
 the migrations and the new code are live.
