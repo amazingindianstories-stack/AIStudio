@@ -93,7 +93,8 @@ def video_schema():
         'referenceImageIds': references(most('maxReferenceImages'), 'image'),
         'referenceVideoIds': references(most('maxReferenceVideos'), 'video'),
         'referenceAudioIds': references(max(most('maxReferenceAudios'), 10), 'audio'),
-        'firstFrameId': {**UUID, 'description': 'A finished image generation id or image upload id to start from.'},
+        'firstFrameId': {**UUID, 'description': 'A finished image generation id or image upload id to start from. A first or last '
+                                                 'frame cannot be combined with referenceImageIds, referenceVideoIds or referenceAudioIds.'},
         'lastFrameId': {**UUID, 'description': 'A finished image generation id or image upload id to end on (needs firstFrameId).'},
         'seed': SEED, **LOCATION, **paid.PAID_CONTROLS})
 

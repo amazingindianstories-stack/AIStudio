@@ -111,6 +111,17 @@ test("mixed staging uses fifty total objects and model caps warn without discard
   assert.equal(referenceSubmissionWarning({ ...seedance, videoNotes: clips(26, 26.04) }),
     "The reference videos add up to 52.0s. Seedance 2.5 accepts at most 30s of reference video in total. Trim or remove a clip. "
     + "All attachments remain staged; remove extras or choose a compatible model before generating.");
+  // Production, 2026-12-03: BytePlus refuses a first/last frame sent with reference images, clips or audio.
+  const framed = { mode: "video", model: "Seedance 2.5", prompt: "walk", firstFrame: "/first", lastFrame: "/last" };
+  const mix = "Seedance 2.5 cannot use a first or last frame together with reference images, videos or audio. Turn First frame off or remove the references. "
+    + "All attachments remain staged; remove extras or choose a compatible model before generating.";
+  for (const staged of [{ referenceImages: ["/a"] }, { referenceVideos: ["/clip"] }, { referenceAudios: ["/voice"], audioNotes: [{ ref: "/voice" }] }]) {
+    assert.equal(referenceSubmissionWarning({ ...framed, ...staged }), mix, JSON.stringify(staged));
+    assert.equal(referenceSubmissionWarning({ ...framed, lastFrame: null, ...staged }), mix);
+    assert.equal(referenceSubmissionWarning({ ...framed, firstFrame: null, lastFrame: null, ...staged }), null);
+  }
+  assert.equal(referenceSubmissionWarning({ ...framed, model: "Seedance 2.0", referenceImages: ["/a"] }), mix.replace("Seedance 2.5", "Seedance 2.0"));
+  assert.equal(referenceSubmissionWarning({ ...framed, referenceImages: [] }), null);
   assert.equal(uploadContentType({ name: "Finder.JPG", type: "" }), "image/jpeg");
   assert.equal(uploadContentType({ name: "Explorer.MOV", type: "" }), "video/quicktime");
   assert.equal(uploadContentType({ name: "voice.MP3", type: "" }), "audio/mpeg");

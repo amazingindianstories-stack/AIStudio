@@ -539,11 +539,13 @@ class EnqueueContractTests(TransactionTestCase):
         storage=StorageService(MemoryAdapter())
         with override_settings(VEEVEE_MEDIA_STORAGE=storage):
             response=self.post('video',dict(prompt='shot',model='Seedance 2.5',resolution='480p',draftMode=True,
-                referenceImages=[data_url(picture(400,400))],firstFrame=data_url(picture(400,400)),lastFrame=data_url(picture(401,400)),generateAudio=True,seed=8))
+                firstFrame=data_url(picture(400,400)),lastFrame=data_url(picture(401,400)),generateAudio=True,seed=8))
+            references=self.post('video',dict(prompt='shot',model='Seedance 2.5',referenceImages=[data_url(picture(400,400))]))
         self.assertEqual(response.status_code,200,response.content)
+        self.assertEqual(references.status_code,200,references.content)
         item=response.json()
         self.assertEqual((item['draftMode'],item['bitrateMode'],item['generateAudio']),(True,'high',True))
-        paths=[item['referenceImages'][0],item['continuationFrameUrl'],item['lastFrameUrl']]
+        paths=[references.json()['referenceImages'][0],item['continuationFrameUrl'],item['lastFrameUrl']]
         self.assertEqual(len(set(paths)),3)
         self.assertNotIn('firstFrame',item)
         self.assertNotIn('lastFrame',item)
@@ -614,6 +616,55 @@ class EnqueueContractTests(TransactionTestCase):
             response=self.post('video',dict(prompt='shot',model='Seedance 2.0',referenceVideos=over[:1]))
             self.assertEqual(response.status_code,200,response.content)
             self.assertEqual(probed,[])
+        self.assertEqual(Generation.objects.count(),before+3)
+
+    def test_frames_with_reference_media_are_refused_at_submit_in_every_mode(self):
+        # Production, 2026-12-03: Seedance 2.5 drafts with a first and a last frame plus 6 reference images, 1 clip and 1 audio clip,
+        # refused by BytePlus at create: "last frame image content cannot be mixed with reference image or draft_task content".
+        self.cookie()
+        upload='/api/media/uploads/image-reference/'
+        first,last=upload+'first',upload+'last'
+        images=[upload+f'ref-{index}' for index in range(6)]
+        clip,voice='/api/media/uploads/video-reference/clip','/api/media/uploads/audio-reference/voice'
+        Asset.objects.create(kind='character',name='Hero',slug='hero',images=['/api/media/assets/hero.png'],created_at=1,updated_at=1)
+        tail='Remove the frames or the references and try again; nothing was queued.'
+        before=Generation.objects.count()
+        with patch('apps.generation.services.submission.resolve_submission_references',side_effect=lambda data,user: data), \
+             patch('apps.generation.services.enqueue.measure_reference_audio',return_value=12.0) as audio, \
+             patch('apps.generation.services.enqueue.measure_reference_video',return_value=12.0) as video, \
+             patch('apps.generation.services.enqueue.verify_reference_image_sizes'), \
+             patch('apps.generation.services.enqueue.save_reference_images',side_effect=lambda refs,name: list(refs)) as save:
+            refused=[
+                (dict(model='Seedance 2.5',resolution='480p',draftMode=True,aspectRatio='21:9',duration=30,firstFrame=first,lastFrame=last,
+                      referenceImages=images,referenceVideos=[clip],referenceAudios=[voice]),
+                 '6 reference images, 1 reference video and 1 reference audio clip'),
+                (dict(model='Seedance 2.5',resolution='1080p',firstFrame=first,lastFrame=last,referenceImages=images[:1]),'1 reference image'),
+                (dict(model='Seedance 2.5',resolution='4k',aspectRatio='adaptive',firstFrame=first,lastFrame=last,referenceVideos=[clip]),
+                 '1 reference video'),
+                (dict(model='Seedance 2.5',resolution='720p',firstFrame=first,referenceAudios=[voice]),'1 reference audio clip'),
+                (dict(model='Seedance 2.5',resolution='480p',draftMode=True,continuationFrame=first,referenceImages=images[:2]),'2 reference images'),
+                (dict(model='Seedance 2.0',resolution='1080p',firstFrame=first,referenceImages=images[:1],referenceVideos=[clip]),
+                 '1 reference image and 1 reference video'),
+            ]
+            for options,listed in refused:
+                response=self.post('video',dict(prompt='shot',**options))
+                self.assertEqual(response.status_code,400,(options,response.content))
+                self.assertEqual(response.json(),{'code':'FRAMES_WITH_REFERENCES','error':f'{options["model"]} cannot use a first or last '
+                    f'frame together with reference images, videos or audio (this request has {listed}). {tail}'})
+            # A library @tag is sent as a reference image too.
+            response=self.post('video',dict(prompt='@hero walks in',model='Seedance 2.5',firstFrame=first))
+            self.assertEqual((response.status_code,response.json()['code']),(400,'FRAMES_WITH_REFERENCES'))
+            self.assertIn('(this request has 1 reference image)',response.json()['error'])
+            save.assert_not_called()
+            audio.assert_not_called()
+            video.assert_not_called()
+            self.assertEqual(Generation.objects.count(),before)
+            # Frames alone, or references alone, are queued as before, in every mode.
+            for options in (dict(resolution='480p',draftMode=True,firstFrame=first,lastFrame=last),
+                            dict(resolution='4k',aspectRatio='adaptive',firstFrame=first,lastFrame=last),
+                            dict(resolution='1080p',referenceImages=images,referenceVideos=[clip],referenceAudios=[voice])):
+                response=self.post('video',dict(prompt='shot',model='Seedance 2.5',**options))
+                self.assertEqual(response.status_code,200,(options,response.content))
         self.assertEqual(Generation.objects.count(),before+3)
 
     def test_draft_finalization_expiry_cloning_and_no_provider_calls(self):

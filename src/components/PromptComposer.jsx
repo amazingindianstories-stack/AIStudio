@@ -75,6 +75,7 @@ import {
   supportsFirstLastFrame,
   supportsVideoReference,
   supportsVideoEditExtend,
+  frameReferenceProblem,
   VIDEO_TASK_MODES,
   MAX_REFERENCE_VIDEOS,
 } from "@/lib/config";
@@ -1917,5 +1918,7 @@ export function referenceSubmissionWarning(state) {
   if (audioProblem) messages.push(audioProblem.message.replace(/\.$/, ""));
   const videoProblem = state.mode === "video" ? referenceVideoProblem(state.model, state.videoNotes, state.prompt) : null;
   if (videoProblem) messages.push(videoProblem.message.replace(/\.$/, ""));
+  const frameProblem = frameReferenceProblem(state);
+  if (frameProblem) messages.push(frameProblem.replace(/\.$/, ""));
   return messages.length ? `${messages.join(". ")}. All attachments remain staged; remove extras or choose a compatible model before generating.` : null;
 }

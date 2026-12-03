@@ -23,7 +23,7 @@ from apps.generation.models import Generation
 from apps.projects import visibility
 from apps.generation.providers.seedream import seedream_size, resolve_seedream_references
 from apps.generation.serialization import camel
-from apps.generation.references import mention_indices, reference_warnings
+from apps.generation.references import mention_indices, reference_warnings, resolve_references
 from apps.library.services.naming import assign_generation_naming
 from apps.media.audio_duration import audio_seconds
 from apps.media.audio_inputs import MAX_AUDIO_BYTES
@@ -530,6 +530,34 @@ def measure_reference_video(ref, *, timeout=VIDEO_PROBE_SECONDS):
     return seconds if seconds and math.isfinite(seconds) and seconds > 0 else None
 
 
+class FramesWithReferencesRejected(InvalidRequest):
+    pass
+
+
+def verify_frames_without_references(item, body, user_id):
+    """Refuse a first/last-frame video that also carries reference media, before anything is priced or queued.
+
+    BytePlus Seedance runs first/last-frame generation and omni reference (reference images, videos and audio) as
+    separate task types and rejects a request that mixes them with 400 InvalidParameter. The references counted are
+    the ones the worker would send: attached images or @asset tags (combined_references), and the @vid/@audio clips
+    resolve_references keeps. Nothing is dropped: the artist removes the frames or the references.
+    """
+    model = item.get('model') or ''
+    if not (truthy(item.get('firstFrame')) or truthy(item.get('lastFrame'))) or not is_provider_model(model, 'byteplus'):
+        return
+    from .video_execution import combined_references, read_assets
+    prompt = item.get('prompt')
+    images = len(combined_references(prompt, read_assets(item.get('projectId'), user_id), list(body.get('referenceImages') or [])))
+    videos = len(resolve_references(prompt, item.get('referenceVideos') or [], 'vid'))
+    audios = len(resolve_references(prompt, item.get('referenceAudios') or [], 'audio'))
+    attached = [f'{count} reference {noun}{"s" if count != 1 else ""}' for count, noun in ((images, 'image'), (videos, 'video'), (audios, 'audio clip')) if count]
+    if attached:
+        listed = attached[0] if len(attached) == 1 else ', '.join(attached[:-1]) + ' and ' + attached[-1]
+        raise FramesWithReferencesRejected(
+            f'{string(model)} cannot use a first or last frame together with reference images, videos or audio '
+            f'(this request has {listed}). Remove the frames or the references and try again; nothing was queued.')
+
+
 class ReferenceImageRejected(InvalidRequest):
     def __init__(self, message, reference_index=None):
         super().__init__(message)
@@ -586,9 +614,10 @@ def omnihuman_cost(item, body, user_id):
 
 
 def quote_video(item, body, user_id):
-    """The estimate prepare_video records, without its reference checks or storing references."""
+    """The estimate prepare_video records, without its reference byte checks or storing references."""
     if is_provider_model(item.get('model'), 'omnihuman'):
         return omnihuman_cost(item, body, user_id)
+    verify_frames_without_references(item, body, user_id)
     return compute_cost(item, read_pricing())
 
 
@@ -597,6 +626,7 @@ def prepare_video(item, body, identifier, user_id):
         cost = omnihuman_cost(item, body, user_id)
         refs = save_reference_images(body.get('referenceImages') or [], identifier)
         return {'referenceImages': refs, 'costCents': cost}
+    verify_frames_without_references(item, body, user_id)
     verify_reference_audio_durations(item)
     verify_reference_video_durations(item)
     managed = getattr(settings, 'VEEVEE_MANAGED_PORTRAITS', False)

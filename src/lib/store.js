@@ -6,6 +6,8 @@ import { notify, dismissNotice } from "./notify";
 let audioProblemNotice = null;
 // The same for the reference-video total.
 let videoProblemNotice = null;
+// The same for a first/last frame staged with references.
+let frameProblemNotice = null;
 
 
 import { create } from "zustand";
@@ -29,6 +31,7 @@ import {
   fallbackResolution,
   supportsAudio,
   referenceVideoLimits,
+  frameReferenceProblem,
   supportsDraftMode,
   supportsBitrateMode,
   imageQualitiesForModel,
@@ -1224,6 +1227,13 @@ export const useStore = create((set, get) => ({
     }
     if (s.mode === "video" && s.firstFrameMode && !s.firstFrame && !s.continuationFrame) {
       notify("Please select a first frame or toggle First Frame off.");
+      return [];
+    }
+    if (frameProblemNotice !== null) { dismissNotice(frameProblemNotice); frameProblemNotice = null; }
+    const frameProblem = frameReferenceProblem(s);
+    if (frameProblem) {
+      // The provider refuses a frame task that also carries references; stop before queueing.
+      frameProblemNotice = notify(frameProblem);
       return [];
     }
     if ((s.unavailableReferences || []).some((ref) => s.referenceImages.includes(ref))) {
