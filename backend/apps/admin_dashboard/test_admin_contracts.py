@@ -189,6 +189,38 @@ class AdminContractTests(TransactionTestCase):
         self.assertEqual((user['genCount'],user['costCents'],user['reconciledCostCents'],user['estimatedCostCents'],
                           user['unconfirmedCostCents'],user['priceCents']),(1,950,950,0,70,950))
 
+    def test_margins_and_dated_rates_save_from_real_json(self):
+        from apps.common.leases import now_ms
+        from .models import PricePolicy, ProviderRate
+        for margin in (0,2500):
+            response=self.post('price-policies',{'model':'Seedance 2.5','marginBps':margin})
+            self.assertEqual(response.status_code,200,response.content)
+            self.assertEqual(PricePolicy.objects.get(pk='Seedance 2.5').margin_bps,margin)
+            self.assertIn({'model':'Seedance 2.5','marginBps':margin},[{key:row[key] for key in ('model','marginBps')} for row in response.json()['pricePolicies']])
+        for margin in (2500.5,-1,100001,True,'2500',None):
+            self.assertEqual(self.post('price-policies',{'model':'Seedance 2.5','marginBps':margin}).status_code,400,margin)
+        self.assertEqual(PricePolicy.objects.get(pk='Seedance 2.5').margin_bps,2500)
+        later=now_ms()+86400000
+        source='https://docs.byteplus.com/en/docs/ModelArk/1544106'
+        response=self.post('provider-rates',{'providerModel':'dreamina-seedance-2-5-260628','component':'video_tokens','resolution':'1080p',
+                                             'videoInput':False,'unitCostCents':'1300','freeUnits':0,'effectiveFrom':later,'sourceUrl':source})
+        self.assertEqual(response.status_code,200,response.content)
+        video=ProviderRate.objects.get(provider_model='dreamina-seedance-2-5-260628',effective_from=later)
+        self.assertEqual((video.resolution,video.video_input,video.free_units,video.unit_cost_cents),('1080p',False,0,1300))
+        response=self.post('provider-rates',{'providerModel':'dola-seedream-5-5-261028','component':'image_output','maxPixels':2359296,
+                                             'unitCostCents':'2.5','freeUnits':0,'effectiveFrom':later,'sourceUrl':source})
+        self.assertEqual(response.status_code,200,response.content)
+        image=ProviderRate.objects.get(provider_model='dola-seedream-5-5-261028',effective_from=later)
+        self.assertEqual((image.max_pixels,image.free_units,str(image.unit_cost_cents.normalize())),(2359296,0,'2.5'))
+        refused={'maxPixels':1.5,'freeUnits':-1,'effectiveFrom':now_ms()-86400000}
+        for key,value in refused.items():
+            data={'providerModel':'dola-seedream-5-5-261028','component':'image_output','maxPixels':1000,'unitCostCents':'3',
+                  'freeUnits':0,'effectiveFrom':later+1,'sourceUrl':source,key:value}
+            self.assertEqual(self.post('provider-rates',data).status_code,400,key)
+        response=self.client.delete('/api/admin/provider-rates?id='+str(image.id))
+        self.assertEqual(response.status_code,200,response.content)
+        self.assertFalse(ProviderRate.objects.filter(pk=image.id).exists())
+
     def test_logs_sql_preview_keyset_totals_and_csv_evidence(self):
         moment=1700000000000
         for i in range(3): self.generation(id=uuid.UUID(int=i+1),created_at=moment,prompt='x'*305+' literal %_\\',cost_cents=5,flagged=True,flagged_at=moment,flag_reason='reason,"quoted"\rline',judge_score={'identity':42})

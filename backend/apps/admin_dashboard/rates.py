@@ -25,6 +25,13 @@ MAX_MONTHS = 36
 UTC8_MS = 8 * 3600 * 1000
 
 
+def whole(value):
+    """A JSON number that is a whole number, as an int (``body`` parses every number as a float), else None."""
+    if type(value) is float and value.is_integer() and abs(value) <= 2 ** 53:
+        return int(value)
+    return None
+
+
 def rate_row(row):
     return {'id': str(row.id), 'providerModel': row.provider_model, 'component': row.component, 'resolution': row.resolution,
             'videoInput': row.video_input, 'maxPixels': row.max_pixels, 'unit': row.unit,
@@ -71,7 +78,7 @@ def parse_rate(data):
     else:
         resolution, video_input = None, None
         if component == provider_cost.IMAGE_OUTPUT:
-            if max_pixels is not None and (type(max_pixels) is not int or max_pixels <= 0):
+            if max_pixels is not None and ((max_pixels := whole(max_pixels)) is None or max_pixels <= 0):
                 return None, 'An image tier needs a positive pixel limit, or none for the top tier.'
         else:
             max_pixels = None
@@ -81,13 +88,13 @@ def parse_rate(data):
         return None, 'Invalid rate.'
     if not cents.is_finite() or cents < 0 or cents.as_tuple().exponent < -4 or cents >= Decimal('1e10'):
         return None, 'The rate must be zero or more cents, with at most four decimals.'
-    free = data.get('freeUnits', 0)
+    free = whole(data.get('freeUnits', 0.0))
     # No date means now, by the server's clock.
     now = now_ms()
-    effective = now if data.get('effectiveFrom') is None else data['effectiveFrom']
-    if type(free) is not int or free < 0:
+    effective = now if data.get('effectiveFrom') is None else whole(data['effectiveFrom'])
+    if free is None or free < 0:
         return None, 'Free units must be zero or more.'
-    if type(effective) is not int or effective < now:
+    if effective is None or effective < now:
         return None, 'A new rate takes effect now or later; past costs never change.'
     source = trimmed(property_of(data, 'sourceUrl'))
     if not source.startswith('https://'):
@@ -133,10 +140,10 @@ def price_policies(request):
     if refused: return refused
     try:
         data = body(request)
-        model, margin = property_of(data, 'model'), data.get('marginBps')
+        model, margin = property_of(data, 'model'), whole(data.get('marginBps'))
         if not isinstance(model, str) or not provider_cost.priced(model) or (model_definition_name(model) != model):
             return reply(request, {'error': 'Unknown model.'}, 400)
-        if type(margin) is not int or not 0 <= margin <= MAX_MARGIN_BPS:
+        if margin is None or not 0 <= margin <= MAX_MARGIN_BPS:
             return reply(request, {'error': 'The margin is 0 to 100000 basis points (0% to 1000%).'}, 400)
         notes = trimmed(property_of(data, 'notes')) or None
         previous = PricePolicy.objects.filter(model=model).values_list('margin_bps', flat=True).first()
