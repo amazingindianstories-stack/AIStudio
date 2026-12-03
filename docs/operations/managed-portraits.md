@@ -74,7 +74,10 @@ Every production step below needs explicit owner approval.
   wait limit counts from its first wait and starts again after each wait for processing. No second eviction starts while an earlier delete is
   unresolved (DELETING or UNCERTAIN), so a failing DeleteAsset cannot empty the pool.
 - An UNCERTAIN registration that the janitor later finds Active at BytePlus starts its TTL then, like any other
-  registration, so it expires when unused.
+  registration, so it expires when unused. An unpinned ACTIVE row that has no expiry (one reconciled before that
+  fix) expires once its last use is older than the TTL.
+- A job leaves the slot queue after every pass in which none of its faces still waits for a slot, also when the pass
+  stops early because the frame extractor is busy or preparation fails.
 - When BytePlus reports a full quota the pool takes what it had accepted as its size (0 when the quota is
   used elsewhere) and starts no registration for 60 s; after that one registration probes again.
 - Processing is timed from the start of registration (3 minutes, 15 for video), not from the upload. A timed-out or
@@ -180,7 +183,9 @@ Every production step below needs explicit owner approval.
 - `apps/assets/test_portrait_pool_waiting.py`: an unused, unexpired portrait is evicted for a waiting job; a reconciled
   UNCERTAIN registration expires after the TTL; a job with a shared face keeps its place; the slot a job frees by evicting
   comes back to it (a Gallery upload does not take it); two jobs that each get their first face at once both finish,
-  submitting only pinned assets; only a job behind someone else releases its unshared ACTIVE pins. No migration.
+  submitting only pinned assets; only a job behind someone else releases its unshared ACTIVE pins; an unpinned ACTIVE
+  row without an expiry expires once its last use is older than the TTL (a pinned or recently used one does not); a job
+  that no longer waits for a slot leaves the line when the frame extractor is busy or preparation fails. No migration.
 
 ## Local verification of automatic video portraits (2026-11-02)
 - `apps/assets/test_auto_video_portraits.py` runs real ffmpeg, ffprobe and YuNet on generated clips: a face clip is sent as

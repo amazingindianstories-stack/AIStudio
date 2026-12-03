@@ -84,6 +84,57 @@ class PoolWaitingTests(GalleryBase):
         self.assertEqual((report['expired'], asset.status, asset.receipt['delete']['reason']), (1, 'DELETED', 'expired'))
         self.assertEqual(self.fake.live_asset_count(), 0, 'its BytePlus slot is freed')
 
+    def held(self, n):
+        """An ACTIVE asset for face n, pinned by a queued job."""
+        job = self.enqueue([self.upload(face_variant(n))])
+        key = UploadSession.objects.get(pk=self.upload(face_variant(n))['referenceId']).key
+        for _ in range(2):
+            managed_pool.ensure(face_variant(n), key, job, Generation.objects.get(pk=job).user_id, storage=self.storage)
+        return asset_of(n)
+
+    def test_an_active_portrait_without_an_expiry_expires_after_the_ttl_from_its_last_use(self):
+        self.assertEqual(self.run_worker(self.enqueue([self.upload(face_variant(1))])).status, 'succeeded')
+        self.assertEqual(self.run_worker(self.enqueue([self.upload(face_variant(2))])).status, 'succeeded')
+        pinned = self.held(3)
+        now = managed_pool.now_ms()
+        ManagedPortraitAsset.objects.filter(pk__in=[asset_of(1).pk, pinned.pk]).update(expires_at=None, last_used_at=now - 5 * HOUR)
+        ManagedPortraitAsset.objects.filter(pk=asset_of(2).pk).update(expires_at=None, last_used_at=now - 3 * HOUR)
+        old, recent = asset_of(1), asset_of(2)
+        report = managed_pool.janitor()
+        self.assertEqual(report['expired'], 1)
+        old.refresh_from_db()
+        self.assertEqual((old.status, old.receipt['delete']['reason']), ('DELETED', 'expired'))
+        self.assertNotIn(name_of(1), self.live_names(), 'deleted remotely too')
+        recent.refresh_from_db()
+        pinned.refresh_from_db()
+        self.assertEqual(recent.status, 'ACTIVE', 'its last use plus the TTL is still ahead')
+        self.assertEqual(pinned.status, 'ACTIVE', 'a pinned portrait never expires')
+        self.assertEqual(self.live_names(), sorted([name_of(2), name_of(3)]))
+
+    def test_a_job_leaves_the_line_when_the_frame_extractor_is_busy_and_no_slot_wait_remains(self):
+        self.capacity(1)
+        self.held(1)
+        a = self.enqueue([self.upload(face_variant(2))])
+        executor.process_generation(a, heartbeat=False)
+        self.assertEqual(self.line(), [str(a)])
+        self.capacity(2)                                                       # a slot frees up for A's face
+        with patch.object(portrait_prepare, 'video_clips', return_value=None):
+            self.again(a)
+        self.assertIn(asset_of(2).status, ('REGISTERING', 'PROCESSING', 'ACTIVE'), 'A took the free slot')
+        self.assertEqual(self.line(), [], 'A no longer waits for a slot, so it does not hold the line')
+
+    def test_a_job_leaves_the_line_when_preparing_fails_after_its_faces_got_slots(self):
+        self.capacity(1)
+        self.held(1)
+        a = self.enqueue([self.upload(face_variant(2))])
+        executor.process_generation(a, heartbeat=False)
+        self.assertEqual(self.line(), [str(a)])
+        self.capacity(2)
+        with patch.object(portrait_prepare, 'video_clips', side_effect=RuntimeError('extractor crashed')):
+            self.again(a)
+        self.assertEqual(self.provider_status(a), portrait_prepare.WAITING_STATUS)
+        self.assertEqual(self.line(), [])
+
     def test_a_job_with_a_new_face_and_a_shared_face_keeps_its_place_in_line(self):
         self.capacity(2)
         holder1 = self.enqueue([self.upload(face_variant(1))])

@@ -755,9 +755,12 @@ def janitor(*, client=None, now=None):
     with transaction.atomic():
         _locked()
         pinned = ManagedPortraitPin.objects.values('asset_id')
-        # Expired, or deleted from the Gallery while a generation held it (hidden) and nothing holds it now.
+        ttl_ms = setting_values()['portraitAssetTtlHours'] * 3600 * 1000
+        # Expired (a row activated without an expiry counts from its last use), or deleted from the Gallery while a
+        # generation held it (hidden) and nothing holds it now.
         expired = list(ManagedPortraitAsset.objects.select_for_update().filter(status='ACTIVE').exclude(id__in=pinned)
-                       .filter(Q(expires_at__lt=now) | Q(hidden_at__isnull=False)))
+                       .filter(Q(expires_at__lt=now) | Q(expires_at__isnull=True, last_used_at__lt=now - ttl_ms)
+                               | Q(hidden_at__isnull=False)))
         for asset in expired:
             _mark_deleting(asset, 'expired' if asset.hidden_at is None else 'user', now)
         # Nothing remote to delete for a hidden row that never became an asset.
