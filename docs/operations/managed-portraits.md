@@ -26,11 +26,15 @@ Every production step below needs explicit owner approval.
   its Gallery card points at another upload of the same file (another artist's, or an earlier one of yours); for
   Seedance video a face the pool has seen also shows the badge, since the next generation sends it as a portrait. An
   image is judged by its first generation, so a never-used face has no badge until then. A face BytePlus refused
-  (`forced = provider_refused_asset`, sent inline) shows a warning badge and a line under the strip with the
-  refusal reason; Try again (`POST /api/portraits/references/retry`) clears the refusal so the next generation asks
+  (`forced = provider_refused_asset`, sent inline) shows a warning badge and a line under the strip in our own words:
+  a reason for known codes (content check, image format or size), otherwise "Try again or use a different image."
+  BytePlus's text stays only in the failed row's receipt (`lastError`). Try again (`POST /api/portraits/references/retry`) clears the refusal so the next generation asks
   BytePlus again, and a second refusal again goes inline (never a failed or charged job). An image whose Gallery
-  upload failed shows that card's reason. The composer asks again on change, on window focus and every 30 s while
-  an answer can still change.
+  upload failed shows that card's reason. The badge says "sent as a portrait" only for Seedance video; elsewhere it
+  says "From the Portrait Gallery". An image whose content the API cannot know without reading it (no finished upload
+  and no portrait registered from that key, for example a generated image) answers `untracked`: no badge and no
+  polling (`unknown` is kept for a known image not scanned yet). The composer asks again on change, on window focus
+  and every 30 s while an answer can still change.
 - Gallery video portraits (`media_kind = 'video'`, migration `assets.0007`, additive, defaults to `image`): MP4 or MOV,
   2-30 s, 24-60 fps, each side 300-6000 px, aspect 0.4-2.5, 407,696-8,295,044 pixels, at most 200 MB (BytePlus
   "Add real-human assets to asset library"; `apps/assets/video_limits.py`). The browser checks duration and size
@@ -201,7 +205,7 @@ Every production step below needs explicit owner approval.
 - Production (read-only, 2026-12-03): a face sheet showed no badge although it was sent as `asset://`, because another
   artist's upload of the identical file had registered the portrait and the badge matched the Gallery card's URL.
 - `apps/assets/test_portrait_reference_status.py`: that case, per-reference answers in order, expired and Gallery-deleted
-  faces, a refusal with its reason (no request id) and a retry that registers on the next generation, a content-check
+  faces, a refusal in curated words (never the provider's text), an untracked image, and a retry that registers on the next generation, a content-check
   refusal, a failed Gallery upload, bounds, sign-in and the flag. `tests/browser/portrait-reference-status.spec.mjs`
   drives the composer through the badge, the refusal line and Try again. No migration.
 

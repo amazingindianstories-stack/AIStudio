@@ -1,6 +1,7 @@
 """The composer asks how each reference image goes to Seedance, by its content: a face sheet uploaded twice (or by two
-people) is one portrait, and a face the portrait service refused says so with its reason and can be tried again."""
+people) is one portrait, and a face the portrait service refused says so in our own words and can be tried again."""
 import hashlib
+import json
 import uuid
 from unittest.mock import patch
 
@@ -25,7 +26,9 @@ class ReferenceStatusTests(GalleryBase):
         self.assertEqual(response.status_code, 200, response.content)
         return response.json()['references']
 
-    def refuse_creates(self, message='no face found in this image. Request id: 0217962487528042504cb05148e9a08c'):
+    RAW = 'BytePlus asset asset-20261203-abc in group group-xyz: no face found. Request id: 0217962487528042504cb05148e9a08c'
+
+    def refuse_creates(self, message=RAW):
         original = self.fake.asset_api
 
         def refuse(action, body):
@@ -60,7 +63,7 @@ class ReferenceStatusTests(GalleryBase):
         refs = [self.upload(face), self.upload(plain), self.upload(fresh)]
         self.assertEqual(self.run_worker(self.enqueue(refs[:2])).status, 'succeeded')
         urls = ['/api/media/' + self.key(ref) for ref in refs] + ['asset://cgt-123', 'https://elsewhere.example/a.png']
-        self.assertEqual([state['state'] for state in self.states(*urls)], ['portrait', 'none', 'unknown', 'unknown', 'unknown'])
+        self.assertEqual([state['state'] for state in self.states(*urls)], ['portrait', 'none', 'unknown', 'untracked', 'untracked'])
         # Expired from the pool: the next generation registers it again, so it still goes as a portrait.
         ManagedPortraitAsset.objects.update(status='DELETED', deleted_at=1)
         self.assertEqual(self.states(urls[0])[0]['state'], 'face')
@@ -79,9 +82,10 @@ class ReferenceStatusTests(GalleryBase):
             self.assertTrue(self.submitted_refs()[0].startswith('data:image/'), 'sent as a plain image')
             [state] = self.states(url)
             self.assertEqual((state['state'], state['retry'], state['portrait']), ('refused', True, None))
-            self.assertIn("couldn't be prepared as a portrait", state['message'])
-            self.assertIn('Reason: no face found in this image.', state['message'])
-            self.assertNotIn('Request id', state['message'])
+            self.assertEqual(state['message'], "This face couldn't be prepared as a portrait, so it is sent as a plain image, which Seedance "
+                             'may refuse for a real face. Try again or use a different image.')
+            receipt = json.dumps(ManagedPortraitAsset.objects.get(status='FAILED').receipt)
+            self.assertIn('asset-20261203-abc', receipt, "support keeps the provider's text in the failed row's receipt")
             self.assertEqual(self.listing()['portraits'], [], 'a refused automatic face is not a Gallery card')
 
             response = self.client.post('/api/portraits/references/retry', {'reference': url}, content_type='application/json')
@@ -94,6 +98,11 @@ class ReferenceStatusTests(GalleryBase):
             self.assertEqual(self.run_worker(self.enqueue([self.upload(image)])).status, 'succeeded')
             self.assertEqual(asset_calls(self.fake, 'CreateAsset'), creates + 1, 'the retry asked the portrait service again')
             self.assertEqual(self.states(url)[0]['state'], 'refused')
+            # Neither the lookup nor the retry ever carries the provider's text.
+            for answer in (self.client.get('/api/portraits/references?ref=' + url).content,
+                           self.client.post('/api/portraits/references/retry', {'reference': url}, content_type='application/json').content):
+                for raw in ('BytePlus', 'asset-20261203-abc', 'group-xyz', 'no face found', 'Request id', '0217962487528042504cb05148e9a08c'):
+                    self.assertNotIn(raw.encode(), answer)
         finally:
             patcher.stop()
         self.client.post('/api/portraits/references/retry', {'reference': url}, content_type='application/json')
@@ -114,6 +123,15 @@ class ReferenceStatusTests(GalleryBase):
         [state] = self.states('/api/media/' + self.key(ref))
         self.assertEqual(state['state'], 'refused')
         self.assertTrue(state['message'].endswith('Reason: it did not pass the content check.'), state['message'])
+        ManagedPortraitAsset.objects.update(error_code='InvalidImage.Size', receipt={'lastError': {'message': self.RAW}})
+        self.assertTrue(self.states('/api/media/' + self.key(ref))[0]['message'].endswith('Reason: its image format or size was not accepted.'))
+
+    def test_an_image_whose_content_is_not_known_here_is_settled(self):
+        """A generated or library image used as a reference has no upload hash: nothing to wait for, so the composer stops asking."""
+        [state] = self.states('/api/media/generated/never-scanned.png')
+        self.assertEqual((state['state'], state['portrait'], state['message'], state['retry']), ('untracked', None, None, False))
+        [fresh] = self.states('/api/media/' + self.key(self.upload(face_variant(28))))
+        self.assertEqual(fresh['state'], 'unknown', 'a known image not scanned yet is still judged by its first generation')
 
     def test_retry_leaves_an_image_that_was_never_refused_as_it_is(self):
         image = face_variant(26)

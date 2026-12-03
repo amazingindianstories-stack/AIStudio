@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { portraitBadgeTitle, referencePortraitStatus, referenceSource } from './PromptComposer.jsx';
+import { portraitBadgeTitle, referencePortraitStatus, referenceSource, sendsPortraits } from './PromptComposer.jsx';
 
 const portraits = [{ id: 'p1', byteplusAssetId: 'asset-1', name: 'Sati front', imageUrl: '/api/media/uploads/portrait/u-1' }];
 
@@ -35,7 +35,7 @@ test('the server judges any other image by its bytes', () => {
     { type: 'portrait-problem', name: null, message: 'Refused. Reason: x.', retry: true });
   assert.deepEqual(referenceSource(upload, 'image', [], { state: 'unusable', message: 'Too wide.' }),
     { type: 'portrait-problem', name: null, message: 'Too wide.', retry: false });
-  for (const state of ['none', 'unknown']) assert.deepEqual(referenceSource(upload, 'image', [], { state }), { type: null, name: null });
+  for (const state of ['none', 'unknown', 'untracked']) assert.deepEqual(referenceSource(upload, 'image', [], { state }), { type: null, name: null });
   // A Gallery pick or a material says what it is, whatever the lookup said.
   assert.deepEqual(referenceSource('asset://asset-1', 'image', portraits, { state: 'refused' }), { type: 'portrait', name: 'Sati front' });
   assert.equal(referenceSource('/api/media/assets/a.png', 'material', [], { state: 'portrait' }).type, 'material');
@@ -55,6 +55,11 @@ test('only Seedance video hears about faces and refusals; a Gallery portrait sho
 test('portrait badge titles say where the portrait comes from', () => {
   assert.equal(portraitBadgeTitle({ type: 'portrait', name: 'Sati' }), 'Portrait Gallery: Sati');
   assert.equal(portraitBadgeTitle({ type: 'portrait', name: null }), 'From the Portrait Gallery');
-  assert.match(portraitBadgeTitle({ type: 'portrait', name: null, automatic: true }), /^In the Portrait Gallery/);
+  assert.match(portraitBadgeTitle({ type: 'portrait', name: null, automatic: true }, true), /^In the Portrait Gallery: sent as a portrait/);
+  // Outside Seedance video nothing is sent as a portrait, so the badge only says where the image is.
+  for (const state of [{ mode: 'image', model: 'seedance-25' }, { mode: 'video', model: 'nano-banana-pro' }]) {
+    assert.equal(portraitBadgeTitle({ type: 'portrait', name: null, automatic: true }, sendsPortraits(state)), 'From the Portrait Gallery');
+  }
+  assert.equal(sendsPortraits({ mode: 'video', model: 'seedance-25' }), true);
   assert.match(portraitBadgeTitle({ type: 'portrait', name: null, automatic: true, pending: true }), /sent as a portrait.*when you generate/);
 });

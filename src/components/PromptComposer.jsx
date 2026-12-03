@@ -1464,19 +1464,24 @@ export function referenceSource(ref, kind, portraitAssets = [], status = null) {
   return { type: null, name: null };
 }
 
+/** Seedance (BytePlus) video: the only model that sends a face as a portrait. */
+export function sendsPortraits(state) {
+  return state.mode === "video" && isProviderModel(state.model, "byteplus");
+}
+
 /** The server's answer for this reference as far as the current model uses it: a Gallery portrait always shows, while a
  * face that becomes a portrait, or one the portrait service refused, matters only to Seedance (BytePlus) video. */
 export function referencePortraitStatus(state, ref) {
   const status = state.referencePortraits?.[ref];
   if (!status) return null;
-  return status.state === "portrait" || (state.mode === "video" && isProviderModel(state.model, "byteplus")) ? status : null;
+  return status.state === "portrait" || sendsPortraits(state) ? status : null;
 }
 
-/** Badge tooltip for a portrait reference. */
-export function portraitBadgeTitle(source) {
+/** Badge tooltip for a portrait reference; only Seedance video is told the face is sent as a portrait. */
+export function portraitBadgeTitle(source, asPortrait = false) {
   if (source.pending) return "A face: it is sent as a portrait for the person's identity when you generate";
   if (source.name) return `Portrait Gallery: ${source.name}`;
-  return source.automatic ? "In the Portrait Gallery: sent as a portrait for the person's identity" : "From the Portrait Gallery";
+  return source.automatic && asPortrait ? "In the Portrait Gallery: sent as a portrait for the person's identity" : "From the Portrait Gallery";
 }
 
 function withReferenceRequestToken(url) {
@@ -1780,7 +1785,7 @@ export function ReferenceStrip({ store: s, insertTag, audioProblem }) {
             </button>
             <button type="button" aria-label={`Insert ${tag}`} onClick={(e) => { e.stopPropagation(); insertTag?.(tag); }} className="sr-only focus:not-sr-only focus:absolute focus:inset-x-0 focus:bottom-0 focus:z-20 focus:bg-ink-950 focus:text-[9px] focus:text-mention">Insert {tag}</button>
             {source.type === "portrait" && (
-              <span data-reference-source="portrait" title={portraitBadgeTitle(source)}
+              <span data-reference-source="portrait" title={portraitBadgeTitle(source, sendsPortraits(s))}
                 className="pointer-events-none absolute left-0.5 top-0.5 grid h-3.5 w-3.5 place-items-center rounded-full bg-brand text-black shadow-sm">
                 <UserRound className="h-2 w-2" />
               </span>

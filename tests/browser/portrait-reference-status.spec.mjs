@@ -56,7 +56,7 @@ test('a face sheet whose portrait came from another upload shows the badge, and 
   await expect(badge).toHaveAttribute('title', 'Portrait Gallery: Sati sheet');
   await page.getByTestId('prompt-composer').screenshot({ path: testInfo.outputPath('reference-portrait-badge.png') });
 
-  // The portrait service refused it: the chip warns, the strip says why, and Try again lets the next generation register it.
+  // The portrait service refused it: the chip warns, the strip says so in our words, and Try again lets the next generation register it.
   await db`DELETE FROM managed_portrait_assets WHERE content_sha256 = ${sha} RETURNING id`;
   await db`INSERT INTO managed_portrait_assets (content_sha256, source_key, status, error_code, receipt, created_at, updated_at, last_used_at, origin, media_kind)
     VALUES (${sha}, ${`uploads/image-reference/other-${randomUUID()}`}, 'FAILED', 'provider_rejected',
@@ -68,7 +68,8 @@ test('a face sheet whose portrait came from another upload shows the badge, and 
   const problems = page.getByRole('list', { name: "References that can't be portraits" });
   const problem = problems.locator('[data-reference-problem="@img1"]');
   await expect(problem).toContainText("@img1 This face couldn't be prepared as a portrait, so it is sent as a plain image");
-  await expect(problem).toContainText('Reason: The image does not contain a clear human face.');
+  await expect(problem).toContainText('Try again or use a different image.');
+  await expect(problem).not.toContainText('clear human face');
   await expect(problem).not.toContainText('Request id');
   await page.getByTestId('prompt-composer').screenshot({ path: testInfo.outputPath('reference-portrait-refused.png') });
 

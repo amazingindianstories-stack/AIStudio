@@ -5,7 +5,6 @@ The Gallery is one shared, flat list; anyone signed in may rename or delete.
 """
 import base64
 import functools
-import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -257,7 +256,10 @@ def portraits_create(request, user):
 
 REFERENCE_MAX = 50
 REFUSED_MESSAGE = "This face couldn't be prepared as a portrait, so it is sent as a plain image, which Seedance may refuse for a real face."
-REFUSED_REASONS = {'moderation_rejected': 'it did not pass the content check'}
+CONTENT_CHECK, IMAGE_FORMAT = 'it did not pass the content check', 'its image format or size was not accepted'
+REFUSED_REASONS = (('moderation_rejected', CONTENT_CHECK), ('SensitiveContent', CONTENT_CHECK), ('InvalidImage', IMAGE_FORMAT),
+                   ('UnsupportedImage', IMAGE_FORMAT), ('UnsupportedMedia', IMAGE_FORMAT))
+REFUSED_UNEXPLAINED = 'Try again or use a different image.'
 
 
 def reference_keys(refs):
@@ -275,21 +277,19 @@ def reference_hashes(keys):
     return hashes
 
 
-def refusal_reason(row):
-    """The portrait service's own words for a refusal (kept in the failed row's receipt), without its request id."""
-    if row is not None and row.error_code in REFUSED_REASONS:
-        return REFUSED_REASONS[row.error_code]
-    error = (row.receipt or {}).get('lastError') if row is not None else None
-    message = error.get('message') if isinstance(error, dict) else None
-    message = re.split(r'\s*Request id\b', message, maxsplit=1, flags=re.I)[0].strip().rstrip('.') if isinstance(message, str) else ''
-    return message[:200] or 'the portrait service did not accept it'
+def refusal_message(row):
+    """Our own words for a refusal, by its error code. The portrait service's text stays in the failed row's receipt."""
+    code = (row.error_code if row is not None else None) or ''
+    reason = next((reason for prefix, reason in REFUSED_REASONS if code.startswith(prefix)), None)
+    return f'{REFUSED_MESSAGE} Reason: {reason}.' if reason else f'{REFUSED_MESSAGE} {REFUSED_UNEXPLAINED}'
 
 
 def reference_states(refs):
     """How each prompt reference image goes to Seedance, judged by its content as the generation worker judges it:
     'portrait' (in the Gallery), 'face' (becomes a portrait when a generation needs it), 'refused' (sent as a plain image
-    because the portrait service refused it; may be retried), 'unusable' (a Gallery upload of it failed), 'none' (no face)
-    or 'unknown' (not scanned yet: the first generation that uses it decides)."""
+    because the portrait service refused it; may be retried), 'unusable' (a Gallery upload of it failed), 'none' (no face),
+    'unknown' (its content is known but not scanned yet: the first generation that uses it decides) or 'untracked' (its
+    content is not known here, so there is nothing to say and nothing to wait for)."""
     keys = reference_keys(refs)
     hashes = reference_hashes({key for key in keys.values() if key})
     shas = set(hashes.values())
@@ -310,10 +310,12 @@ def reference_states(refs):
         sha = hashes.get(keys.get(ref))
         entry = {'reference': ref, 'state': 'unknown', 'portrait': None, 'message': None, 'retry': False}
         row, scan = rows.get(sha), scans.get(sha)
-        if row is not None and row.status != 'FAILED':
+        if sha is None:
+            entry['state'] = 'untracked'
+        elif row is not None and row.status != 'FAILED':
             entry.update(state='portrait', portrait=shown[sha])
         elif sha in refused:
-            entry.update(state='refused', message=f'{REFUSED_MESSAGE} Reason: {refusal_reason(refusals.get(sha))}.', retry=True)
+            entry.update(state='refused', message=refusal_message(refusals.get(sha)), retry=True)
         elif row is not None:
             entry.update(state='unusable', portrait=shown[sha], message=shown[sha]['message'])
         elif scan is not None:

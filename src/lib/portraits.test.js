@@ -204,5 +204,5 @@ test("a reference answer is settled once it is judged and any portrait is ready"
   assert.equal(referenceLookupUnsettled({ state: "unknown" }), true);
   assert.equal(referenceLookupUnsettled({ state: "portrait", portrait: { state: "preparing" } }), true);
   assert.equal(referenceLookupUnsettled({ state: "portrait", portrait: { state: "ready" } }), false);
-  for (const state of ["face", "none", "refused", "unusable"]) assert.equal(referenceLookupUnsettled({ state }), false, state);
+  for (const state of ["face", "none", "refused", "unusable", "untracked"]) assert.equal(referenceLookupUnsettled({ state }), false, state);
 });

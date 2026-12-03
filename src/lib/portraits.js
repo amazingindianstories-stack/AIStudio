@@ -181,7 +181,8 @@ export function referenceLookupQuery(refs) {
   return wanted.length ? wanted.map((ref) => `ref=${encodeURIComponent(ref)}`).join("&") : "";
 }
 
-/** Whether the server's answer may still change by itself: not judged yet, or a portrait still being prepared. */
+/** Whether the server's answer may still change by itself: known but not judged yet, or a portrait still being prepared.
+ * An image the server cannot know by its bytes ("untracked") is settled: there is nothing to wait for. */
 export function referenceLookupUnsettled(status) {
   return !status || status.state === "unknown" || (status.state === "portrait" && isPortraitPending(status.portrait));
 }
