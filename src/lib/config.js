@@ -397,6 +397,21 @@ export function supportsFirstLastFrame(model) {
   return capability(model, "firstLastFrame", false);
 }
 
+/**
+ * Why a first/last-frame video cannot be sent with the staged references, or
+ * null. BytePlus Seedance runs first/last-frame generation and omni reference
+ * (reference images, videos and audio) as separate task types and refuses a
+ * request that mixes them. Mirrors verify_frames_without_references in
+ * backend/apps/generation/services/enqueue.py, which also counts @asset tags
+ * that resolve to library images.
+ */
+export function frameReferenceProblem(state) {
+  if (state.mode !== "video" || !supportsFirstLastFrame(state.model) || !isProviderModel(state.model, "byteplus")) return null;
+  if (!(state.firstFrameMode || state.firstFrame || state.continuationFrame || state.lastFrame)) return null;
+  if (!(state.referenceImages?.length || state.referenceVideos?.length || state.referenceAudios?.length || state.audioNotes?.length)) return null;
+  return `${state.model} cannot use a first or last frame together with reference images, videos or audio. Turn First frame off or remove the references.`;
+}
+
 export const DEFAULTS = {
   image: {
     model: "Nano Banana Pro",

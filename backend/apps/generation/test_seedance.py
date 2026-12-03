@@ -55,6 +55,8 @@ class SeedanceTests(TransactionTestCase):
                 self.assertFalse(body['generate_audio'])
         final=final_video_task_payload({'modelDisplay':'Seedance 2.5','draftTaskId':'draft','prompt':'ignored','seed':99},{})
         self.assertEqual(set(final),{'model','content','resolution','output_format'})
+        # A final never carries frames: BytePlus refuses a last frame mixed with draft_task content.
+        self.assertEqual(final['content'],[{'type':'draft_task','draft_task':{'id':'draft'}}])
         self.assertEqual(video_task_payload({'modelDisplay':'seedance-25','prompt':'Literal'},{}).get('output_format'),'mov')
 
     def test_validation_precedes_billed_submission(self):
@@ -62,6 +64,9 @@ class SeedanceTests(TransactionTestCase):
                ({'modelDisplay':'Seedance 2.5','taskMode':'invalid'},'invalid_task_mode'),
                ({'modelDisplay':'Seedance 2.5','lastFrame':{'url':'last'}},'missing_first_frame'),
                ({'modelDisplay':'Seedance 2.5','taskMode':'edit','referenceVideoUrls':['source'],'firstFrame':{'url':'first'}},'invalid_frame_task'),
+               ({'modelDisplay':'Seedance 2.5','firstFrame':{'url':'first'},'lastFrame':{'url':'last'},'references':[{'dataUrl':'x'}]},'frames_with_references'),
+               ({'modelDisplay':'Seedance 2.5','firstFrame':{'url':'first'},'referenceVideoUrls':['clip']},'frames_with_references'),
+               ({'modelDisplay':'Seedance 2.0','firstFrame':{'url':'first'},'referenceAudioUrls':['voice']},'frames_with_references'),
                ({'modelDisplay':'Seedance 2.0','references':[{'dataUrl':'x'}]*10},'too_many_reference_images')]
         transport=Mock()
         for fields,code in cases:

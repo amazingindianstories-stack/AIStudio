@@ -35,7 +35,7 @@ CASES = [
     ('POST', 'video', dict(prompt='river at night', model='Seedance 2.5', aspectRatio='9:16', resolution='480p', duration=10, draftMode=True), None),
     ('POST', 'video', dict(prompt='edit the clip', model='seedance-25', aspectRatio='adaptive', resolution='1080p', videoTaskMode='edit',
                            referenceVideos=['uploads/native.mov']), None),
-    ('POST', 'video', dict(prompt='river at night', model='Seedance 2.5', resolution='720p', duration=6, referenceImages=[data_url(picture(320, 400))],
+    ('POST', 'video', dict(prompt='river at night', model='Seedance 2.5', resolution='720p', duration=6,
                            firstFrame=data_url(picture(320, 320)), lastFrame=data_url(picture(400, 320))), None),
     ('POST', 'video', dict(prompt='river at night', model='Seedance 2.5', resolution='720p', duration=6, referenceImages=[data_url()]), None),
     ('POST', 'video', dict(prompt='lantern river', model='Gemini Omni Flash 1.2', aspectRatio='9:16', resolution='360p', duration=6), None),

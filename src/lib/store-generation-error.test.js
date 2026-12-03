@@ -143,3 +143,38 @@ test("reference clips longer in total than Seedance 2.5 accepts stop Generate be
     useStore.setState(previous, true);
   }
 });
+
+test("a first or last frame staged with references stops Generate before anything is sent", async () => {
+  // Production, 2026-12-03: BytePlus refused Seedance 2.5 frames mixed with reference images, a clip and audio after queueing.
+  const previous = useStore.getState();
+  const fetchBefore = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(url);
+    return new Response(JSON.stringify({ error: { message: "Queue is busy" } }), { status: 400 });
+  };
+  const MIX = "Seedance 2.5 cannot use a first or last frame together with reference images, videos or audio. Turn First frame off or remove the references.";
+  useNotices.setState({ notices: [] });
+  useStore.setState({ mode: "video", model: "Seedance 2.5", prompt: "walk to the window", generating: false, batchCount: 1,
+    firstFrameMode: true, firstFrame: "/api/media/uploads/image-reference/first", continuationFrame: "/api/media/uploads/image-reference/first",
+    lastFrame: "/api/media/uploads/image-reference/last", referenceImages: ["/api/media/uploads/image-reference/a"],
+    referenceIds: ["a"], referenceKinds: ["image"], referenceLabels: [""], referenceTags: [""],
+    referenceVideos: [], videoNotes: [], referenceAudios: [], audioNotes: [], items: [], pendingItems: [] });
+  try {
+    assert.deepEqual(await useStore.getState().generate(), []);
+    assert.deepEqual(useNotices.getState().notices.map((notice) => notice.text), [MIX]);
+    assert.equal(calls.filter((url) => String(url).includes("/generate/video")).length, 0);
+    assert.equal(useStore.getState().generating, false);
+    assert.deepEqual(useStore.getState().referenceImages, ["/api/media/uploads/image-reference/a"], "nothing staged is dropped");
+
+    useStore.getState().removeReference(0);
+    await useStore.getState().generate();
+    assert.deepEqual(useNotices.getState().notices.map((notice) => notice.text), ["Queue is busy"], "the stale notice is withdrawn");
+    const posts = calls.filter((url) => String(url).includes("/generate/video"));
+    assert.equal(posts.length, 1);
+  } finally {
+    globalThis.fetch = fetchBefore;
+    useNotices.setState({ notices: [] });
+    useStore.setState(previous, true);
+  }
+});

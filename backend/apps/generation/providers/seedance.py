@@ -103,6 +103,9 @@ def video_task_payload(input,env=None):
         raise SeedanceError('Edit/Extend require Seedance 2.5 and a source video.',code='missing_source_video',status=400)
     if mode != 'generate' and (input.get('firstFrame') or input.get('lastFrame')):
         raise SeedanceError('Frame generation cannot be combined with Edit/Extend.',code='invalid_frame_task',status=400)
+    # BytePlus runs first/last-frame generation and omni reference as separate task types and rejects a mix with 400 InvalidParameter.
+    if (input.get('firstFrame') or input.get('lastFrame')) and (refs or input.get('referenceVideoUrls') or input.get('referenceAudioUrls')):
+        raise SeedanceError('A first or last frame cannot be combined with reference images, videos or audio.',code='frames_with_references',status=400)
     prompt = re.sub(r'@audio([0-9]+)',lambda m:f'[audio {m[1]}]',tags_to_image_refs(input['prompt'].strip(),refs),flags=re.I)
     if mode in ('edit','extend'):
         text = ('Edit the attached reference video as follows: ' if mode == 'edit' else 'Extend the attached reference video forward in time: ')+prompt

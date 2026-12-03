@@ -430,3 +430,24 @@ class UploadToolTests(StorageMixin, McpCase):
         result = submit([long['id']])
         self.assertFalse(result.is_error, result.content)
         self.assertEqual(Generation.objects.get().reference_videos, ['/api/media/' + UploadSession.objects.get(pk=long['id']).key])
+
+    def test_seedance_frames_with_reference_media_are_refused_before_anything_is_quoted_or_queued(self):
+        # Production, 2026-12-03: generate_video sent firstFrameId and lastFrameId with reference images, a clip and audio;
+        # BytePlus refused it at create. The quote refuses it now, so no confirmation is asked for a job that cannot run.
+        from apps.mcp_auth import controls
+        raw = self.token(cap=5000, auto_approve=100)
+        first, last, extra = (self.ready(self.call(raw, 'upload_reference', {'dataBase64': base64.b64encode(self.png).decode(),
+                                                                              'contentType': 'image/png'}))['id'] for _ in range(3))
+        arguments = {'model': 'seedance-25', 'prompt': 'walk from the door to the window', 'draft': True, 'firstFrameId': first,
+                     'lastFrameId': last, 'wait': False}
+        error = self.assert_tool_error(self.call(raw, 'generate_video', {**arguments, 'referenceImageIds': [extra]}), 'INVALID_INPUT')
+        self.assertEqual(error['message'], 'Seedance 2.5 cannot use a first or last frame together with reference images, videos or audio '
+                                           '(this request has 1 reference image). Remove the frames or the references and try again; '
+                                           'nothing was queued.')
+        self.assertEqual((Generation.objects.count(), controls.spent_cents(self.user.id)), (0, 0))
+        result = self.call(raw, 'generate_video', arguments)
+        if result.structured_content.get('outcome') == 'quote_required':
+            result = self.call(raw, 'generate_video', result.structured_content['next']['arguments'])
+        self.assertFalse(result.is_error, result.content)
+        row = Generation.objects.get()
+        self.assertEqual((row.reference_images, bool(row.continuation_frame_url), bool(row.last_frame_url)), (None, True, True))

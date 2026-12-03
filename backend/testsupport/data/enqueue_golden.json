@@ -62,7 +62,7 @@
    "headers": {
     "Content-Type": "application/json"
    },
-   "body": "{\"kind\":\"video\",\"prompt\":\"river at night\",\"model\":\"Seedance 2.5\",\"aspectRatio\":\"16:9\",\"resolution\":\"720p\",\"duration\":6,\"generateAudio\":false,\"draftMode\":false,\"bitrateMode\":\"high\",\"sourceGenerationId\":null,\"draftTaskId\":null,\"costCents\":48,\"referenceImages\":[\"/api/media/references/0000001a-0000-4000-8000-000000000000-0.png\"],\"continuationFrameUrl\":\"/api/media/references/0000001a-0000-4000-8000-000000000000-firstframe-0.png\",\"lastFrameUrl\":\"/api/media/references/0000001a-0000-4000-8000-000000000000-lastframe-0.png\",\"id\":\"0000001a-0000-4000-8000-000000000000\",\"status\":\"queued\",\"createdAt\":1793145600000,\"updatedAt\":1793145600000,\"userId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"filename\":\"unsorted_0010.mp4\"}"
+   "body": "{\"kind\":\"video\",\"prompt\":\"river at night\",\"model\":\"Seedance 2.5\",\"aspectRatio\":\"16:9\",\"resolution\":\"720p\",\"duration\":6,\"generateAudio\":false,\"draftMode\":false,\"bitrateMode\":\"high\",\"sourceGenerationId\":null,\"draftTaskId\":null,\"costCents\":48,\"continuationFrameUrl\":\"/api/media/references/0000001a-0000-4000-8000-000000000000-firstframe-0.png\",\"lastFrameUrl\":\"/api/media/references/0000001a-0000-4000-8000-000000000000-lastframe-0.png\",\"id\":\"0000001a-0000-4000-8000-000000000000\",\"status\":\"queued\",\"createdAt\":1793145600000,\"updatedAt\":1793145600000,\"userId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"filename\":\"unsorted_0010.mp4\"}"
   },
   {
    "status": 400,

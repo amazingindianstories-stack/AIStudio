@@ -96,6 +96,8 @@ def quote_generation(actor, kind, body):
     data, item = validated_generation(actor, kind, body)
     try:
         cost = enqueue.quote_image(item, data, actor.id) if kind == 'image' else enqueue.quote_video(item, data, actor.id)
+    except enqueue.FramesWithReferencesRejected as error:
+        raise Refused(400, {'error': str(error), 'code': 'FRAMES_WITH_REFERENCES'}) from None
     except enqueue.InvalidRequest as error:
         raise invalid(error) from None
     except Exception:
@@ -131,6 +133,8 @@ def submit_generation(actor, kind, body, *, idempotency_key=None, origin=None, a
         raise Refused(400, {'error': str(error), 'code': 'REFERENCE_AUDIO_DURATION', 'audioIndex': error.audio_index}) from None
     except enqueue.ReferenceVideoRejected as error:
         raise Refused(400, {'error': str(error), 'code': 'REFERENCE_VIDEO_DURATION'}) from None
+    except enqueue.FramesWithReferencesRejected as error:
+        raise Refused(400, {'error': str(error), 'code': 'FRAMES_WITH_REFERENCES'}) from None
     except enqueue.ReferenceImageRejected as error:
         raise Refused(400, {'error': str(error), 'code': 'REFERENCE_IMAGE_SIZE', 'referenceIndex': error.reference_index}) from None
     except enqueue.InvalidRequest as error:
