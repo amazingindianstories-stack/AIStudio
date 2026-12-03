@@ -256,9 +256,7 @@ def portraits_create(request, user):
 
 REFERENCE_MAX = 50
 REFUSED_MESSAGE = "This face couldn't be prepared as a portrait, so it is sent as a plain image, which Seedance may refuse for a real face."
-CONTENT_CHECK, IMAGE_FORMAT = 'it did not pass the content check', 'its image format or size was not accepted'
-REFUSED_REASONS = (('moderation_rejected', CONTENT_CHECK), ('SensitiveContent', CONTENT_CHECK), ('InvalidImage', IMAGE_FORMAT),
-                   ('UnsupportedImage', IMAGE_FORMAT), ('UnsupportedMedia', IMAGE_FORMAT))
+REFUSED_REASONS = {'moderation_rejected': 'it did not pass the content check'}
 REFUSED_UNEXPLAINED = 'Try again or use a different image.'
 
 
@@ -279,8 +277,7 @@ def reference_hashes(keys):
 
 def refusal_message(row):
     """Our own words for a refusal, by its error code. The portrait service's text stays in the failed row's receipt."""
-    code = (row.error_code if row is not None else None) or ''
-    reason = next((reason for prefix, reason in REFUSED_REASONS if code.startswith(prefix)), None)
+    reason = REFUSED_REASONS.get(row.error_code) if row is not None else None
     return f'{REFUSED_MESSAGE} Reason: {reason}.' if reason else f'{REFUSED_MESSAGE} {REFUSED_UNEXPLAINED}'
 
 

@@ -27,7 +27,7 @@ Every production step below needs explicit owner approval.
   Seedance video a face the pool has seen also shows the badge, since the next generation sends it as a portrait. An
   image is judged by its first generation, so a never-used face has no badge until then. A face BytePlus refused
   (`forced = provider_refused_asset`, sent inline) shows a warning badge and a line under the strip in our own words:
-  a reason for known codes (content check, image format or size), otherwise "Try again or use a different image."
+  "it did not pass the content check" for `moderation_rejected`, otherwise "Try again or use a different image."
   BytePlus's text stays only in the failed row's receipt (`lastError`). Try again (`POST /api/portraits/references/retry`) clears the refusal so the next generation asks
   BytePlus again, and a second refusal again goes inline (never a failed or charged job). An image whose Gallery
   upload failed shows that card's reason. The badge says "sent as a portrait" only for Seedance video; elsewhere it

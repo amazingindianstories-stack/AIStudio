@@ -123,8 +123,17 @@ class ReferenceStatusTests(GalleryBase):
         [state] = self.states('/api/media/' + self.key(ref))
         self.assertEqual(state['state'], 'refused')
         self.assertTrue(state['message'].endswith('Reason: it did not pass the content check.'), state['message'])
-        ManagedPortraitAsset.objects.update(error_code='InvalidImage.Size', receipt={'lastError': {'message': self.RAW}})
-        self.assertTrue(self.states('/api/media/' + self.key(ref))[0]['message'].endswith('Reason: its image format or size was not accepted.'))
+        # Any other code gets our generic words, and the provider's text never reaches the lookup or the retry.
+        url = '/api/media/' + self.key(ref)
+        for code in ('provider_rejected', 'InvalidParameter.ImageInvalid', 'moderation_rejected.extra'):
+            ManagedPortraitAsset.objects.update(error_code=code, receipt={'lastError': {'message': self.RAW}})
+            ReferenceFaceScan.objects.filter(pk=sha).update(has_face=False, forced=managed_pool.REFUSED)
+            lookup = self.client.get('/api/portraits/references?ref=' + url)
+            self.assertTrue(lookup.json()['references'][0]['message'].endswith(' Try again or use a different image.'), code)
+            retry = self.client.post('/api/portraits/references/retry', {'reference': url}, content_type='application/json')
+            for answer in (lookup.content, retry.content):
+                for raw in ('BytePlus', 'asset-20261203-abc', 'group-xyz', 'no face found', 'Request id', '0217962487528042504cb05148e9a08c'):
+                    self.assertNotIn(raw.encode(), answer, code)
 
     def test_an_image_whose_content_is_not_known_here_is_settled(self):
         """A generated or library image used as a reference has no upload hash: nothing to wait for, so the composer stops asking."""
