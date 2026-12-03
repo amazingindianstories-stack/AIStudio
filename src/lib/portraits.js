@@ -167,6 +167,25 @@ export function portraitDropImages(items) {
   return (Array.isArray(items) ? items : []).filter((item) => item?.kind === "image" && item.url);
 }
 
+export const REFERENCE_LOOKUP_MAX = 50;
+export const REFERENCE_LOOKUP_REFRESH_MS = 30000;
+
+/** A prompt reference the server can judge by its bytes: stored media, not an asset:// link, inline data or a local preview. */
+export function lookupableReference(ref) {
+  return typeof ref === "string" && ref.length > 0 && ref.length <= 2048 && !/^(asset|data|blob):/i.test(ref);
+}
+
+/** GET /api/portraits/references query for these references (deduplicated, at most REFERENCE_LOOKUP_MAX). */
+export function referenceLookupQuery(refs) {
+  const wanted = [...new Set((Array.isArray(refs) ? refs : []).filter(lookupableReference))].slice(0, REFERENCE_LOOKUP_MAX);
+  return wanted.length ? wanted.map((ref) => `ref=${encodeURIComponent(ref)}`).join("&") : "";
+}
+
+/** Whether the server's answer may still change by itself: not judged yet, or a portrait still being prepared. */
+export function referenceLookupUnsettled(status) {
+  return !status || status.state === "unknown" || (status.state === "portrait" && isPortraitPending(status.portrait));
+}
+
 /** User copy for the state chip on a portrait card; null when ready. */
 export function portraitStateLabel(item) {
   if (item.state === "preparing") return "Preparing";

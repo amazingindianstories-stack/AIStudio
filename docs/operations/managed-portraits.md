@@ -21,6 +21,16 @@ Every production step below needs explicit owner approval.
   disappear when it expires or is deleted. Uploads are pool assets too: unused ones expire after the TTL.
   Users never see groups, asset ids, slots or the word BytePlus. The old manual portrait routes
   (`/api/assets/portraits*`) answer 410 `PORTRAITS_ARE_AUTOMATIC` on every method.
+- The composer judges each attached image by its bytes, as the generation worker does (`GET /api/portraits/references`,
+  up to 50 `ref` values; `apps/assets/managed_views.py`). An image already in the pool shows the portrait badge even when
+  its Gallery card points at another upload of the same file (another artist's, or an earlier one of yours); for
+  Seedance video a face the pool has seen also shows the badge, since the next generation sends it as a portrait. An
+  image is judged by its first generation, so a never-used face has no badge until then. A face BytePlus refused
+  (`forced = provider_refused_asset`, sent inline) shows a warning badge and a line under the strip with the
+  refusal reason; Try again (`POST /api/portraits/references/retry`) clears the refusal so the next generation asks
+  BytePlus again, and a second refusal again goes inline (never a failed or charged job). An image whose Gallery
+  upload failed shows that card's reason. The composer asks again on change, on window focus and every 30 s while
+  an answer can still change.
 - Gallery video portraits (`media_kind = 'video'`, migration `assets.0007`, additive, defaults to `image`): MP4 or MOV,
   2-30 s, 24-60 fps, each side 300-6000 px, aspect 0.4-2.5, 407,696-8,295,044 pixels, at most 200 MB (BytePlus
   "Add real-human assets to asset library"; `apps/assets/video_limits.py`). The browser checks duration and size
@@ -105,7 +115,7 @@ Every production step below needs explicit owner approval.
 | Reference video face scan (sampled frames, cache by content) | `apps/assets/video_faces.py` |
 | Worker preparation before admission | `apps/generation/services/portrait_prepare.py`, `executor._prepare_portraits` |
 | Scheduler: janitor (60 s) and upload/delete processing (3 s, one upload at a time) | `apps/workers/scheduler.py` (only when the flag is on) |
-| Routes | `GET/POST /api/portraits`, `PATCH /api/portraits/<id>`, `POST /api/portraits/delete`, `GET/POST /api/admin/portrait-settings` (all pass the gateway's general rule; Django enforces sessions and admin) |
+| Routes | `GET/POST /api/portraits`, `PATCH /api/portraits/<id>`, `POST /api/portraits/delete`, `GET /api/portraits/references`, `POST /api/portraits/references/retry`, `GET/POST /api/admin/portrait-settings` (all pass the gateway's general rule; Django enforces sessions and admin) |
 | Flag | `VEEVEE_MANAGED_PORTRAITS=1` (default off). The launcher passes it to API, generation and scheduler only |
 | Worker credentials | generation + scheduler need `GOAL4_PREVIEW_PORTRAIT_CONFIGURATION` (same value as the API's); with the flag on and no credentials they refuse to start |
 | Rollback | `python manage.py managed_portraits_rollback` (also deletes the pool group) |
@@ -186,6 +196,14 @@ Every production step below needs explicit owner approval.
   submitting only pinned assets; only a job behind someone else releases its unshared ACTIVE pins; an unpinned ACTIVE
   row without an expiry expires once its last use is older than the TTL (a pinned or recently used one does not); a job
   that no longer waits for a slot leaves the line when the frame extractor is busy or preparation fails. No migration.
+
+## Local verification of reference portrait status (2026-12-03)
+- Production (read-only, 2026-12-03): a face sheet showed no badge although it was sent as `asset://`, because another
+  artist's upload of the identical file had registered the portrait and the badge matched the Gallery card's URL.
+- `apps/assets/test_portrait_reference_status.py`: that case, per-reference answers in order, expired and Gallery-deleted
+  faces, a refusal with its reason (no request id) and a retry that registers on the next generation, a content-check
+  refusal, a failed Gallery upload, bounds, sign-in and the flag. `tests/browser/portrait-reference-status.spec.mjs`
+  drives the composer through the badge, the refusal line and Try again. No migration.
 
 ## Local verification of automatic video portraits (2026-11-02)
 - `apps/assets/test_auto_video_portraits.py` runs real ffmpeg, ffprobe and YuNet on generated clips: a face clip is sent as

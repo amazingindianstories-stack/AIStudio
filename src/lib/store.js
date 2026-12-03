@@ -119,6 +119,7 @@ import {
   readPortraitVideoInfo,
   portraitNameFromFile,
   portraitPollDelay,
+  referenceLookupQuery,
   runPool,
   sortPortraits,
 } from "./portraits";
@@ -401,6 +402,8 @@ function insertNewItem(
 // In-flight loadItem reads by id, so cards asking for the same row share one request.
 const itemReads = new Map();
 const portraitRuntime = { token: 0, refreshing: false, deleting: new Map(), listSeq: 0, uploadSeq: 0, registrationTail: Promise.resolve(), timer: null, attempt: 0 };
+// The latest request that asked about each reference: an older answer arriving late never overwrites a newer one.
+const referencePortraitRuntime = { seq: 0, asked: new Map() };
 
 /** Poll only while the gallery is open and something is preparing, waiting or uploading. */
 function portraitPollWanted(state) {
@@ -654,6 +657,9 @@ export const useStore = create((set, get) => ({
   portraits: { enabled: null, items: [], next: null, loading: false, loadingMore: false, error: null, query: "" },
   // Gallery uploads that have no server row yet (uploading, registering or refused), newest drop first.
   portraitUploads: [],
+  // reference value -> how it goes to Seedance, judged by its bytes ({ state, portrait, message, retry } from
+  // GET /api/portraits/references): the same face uploaded twice is one portrait whatever URL the Gallery card shows.
+  referencePortraits: {},
 
   currentUser: null,
   // Registry ids of the models new jobs may use (GET /api/auth/me `availability`); null until
@@ -2279,6 +2285,44 @@ export const useStore = create((set, get) => ({
     } finally {
       if (refresh) portraitRuntime.refreshing = false;
       schedulePortraitPoll(get);
+    }
+  },
+
+  loadReferencePortraits: async (refs) => {
+    const query = referenceLookupQuery(refs);
+    if (!query || get().portraits.enabled === false) return;
+    const seq = ++referencePortraitRuntime.seq;
+    const asked = new URLSearchParams(query).getAll("ref");
+    for (const ref of asked) referencePortraitRuntime.asked.set(ref, seq);
+    try {
+      const res = await apiFetch(`/api/portraits/references?${query}`, { cache: "no-store" });
+      // Portraits off, or a backend without this route: nothing is known, and the cards stay as they are.
+      if (res.status === 404) return;
+      const json = await okJson(res);
+      const fresh = (Array.isArray(json.references) ? json.references : [])
+        .filter((entry) => referencePortraitRuntime.asked.get(entry?.reference) === seq);
+      if (fresh.length) {
+        set((state) => ({ referencePortraits: { ...state.referencePortraits, ...Object.fromEntries(fresh.map((entry) => [entry.reference, entry])) } }));
+      }
+    } catch {
+      // A failed read keeps the last answer; the next change, focus or refresh asks again.
+    }
+  },
+
+  // The portrait service refused this face once: the next generation that uses it tries again.
+  retryReferencePortrait: async (ref) => {
+    referencePortraitRuntime.asked.set(ref, ++referencePortraitRuntime.seq);
+    try {
+      const res = await apiFetch("/api/portraits/references/retry", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reference: ref }),
+      });
+      const entry = (await okJson(res)).reference;
+      if (entry?.reference) set((state) => ({ referencePortraits: { ...state.referencePortraits, [entry.reference]: entry } }));
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error?.message || "Could not try again. Try again in a moment." };
     }
   },
 
