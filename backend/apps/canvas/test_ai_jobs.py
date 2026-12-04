@@ -657,6 +657,22 @@ class BoardAiAllowanceTests(BoardFixture):
         self.assertEqual(self.submit({'format': 'stickies', 'prompt': 'ideas'}).status_code, 201)
         self.assertEqual(ai_allowance.status(self.actor_id)['capCents'], 1000)
 
+    def test_deleted_board_jobs_keep_counting_against_the_allowance_except_free_ones(self):
+        from apps.generation.history_writes import keep_cost
+        from . import ai_allowance
+        rows = [self.board_row(40), self.board_row(25)]
+        free = self.board_row(0)
+        Generation.objects.filter(pk=free.pk).update(cost_basis='not_billed')
+        free.refresh_from_db()
+        self.board_row(10)
+        for row in [*rows, free]:
+            keep_cost(row, self.actor_id)
+            row.delete()
+        self.assertEqual(ai_allowance.spent_cents(self.actor_id), 40 + 25 + 10)
+        self.set_cap(75)
+        response = self.submit({'format': 'stickies', 'prompt': 'ideas'})
+        self.assertEqual((response.status_code, response.json()['code']), (429, 'AI_ALLOWANCE_REACHED'))
+
     def test_concurrent_submissions_cannot_overshoot_the_monthly_allowance(self):
         from . import ai_allowance
         self.quote({'format': 'stickies', 'prompt': 'ideas'})  # seeds pricing rows so the threads only contend on the allowance

@@ -34,9 +34,10 @@ MAX_BODY=8*1024*1024
 MAX_OPERATIONS=128
 MAX_TOTAL_BYTES=16*1024*1024
 ADMIN_READ_PATHS=frozenset(('/api/admin/data','/api/admin/logs','/api/admin/errors','/api/admin/activity','/api/admin/status',
-                            '/api/admin/workspace','/api/admin/template-usage','/api/admin/content-log','/api/admin/ai-log'))
+                            '/api/admin/workspace','/api/admin/template-usage','/api/admin/content-log','/api/admin/ai-log',
+                            '/api/admin/provider-spend'))
 # Admin data mutations (Django answers 401 without a session and 403 for a non-admin).
-ADMIN_MUTATIONS={'/api/admin/users':('POST','PATCH','DELETE'),'/api/admin/pricing':('POST',),'/api/admin/limits':('POST',),'/api/admin/user-limits':('POST',),
+ADMIN_MUTATIONS={'/api/admin/users':('POST','PATCH','DELETE'),'/api/admin/pricing':('POST',),'/api/admin/provider-rates':('POST','DELETE'),'/api/admin/price-policies':('POST',),'/api/admin/limits':('POST',),'/api/admin/user-limits':('POST',),
                  '/api/admin/agent-access':('POST',),'/api/admin/agent-access/revoke':('POST',),'/api/admin/workspace':('POST',)}
 LEGACY_UPLOAD_PATHS=frozenset(('/api/uploads/presign','/api/uploads/local'))
 # CORS preflights for the OAuth endpoints browser-based agent clients call (Django answers them).

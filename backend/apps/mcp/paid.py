@@ -12,6 +12,7 @@ makes a retry return the first job; without one (and without a quote) every call
 """
 from dataclasses import dataclass, field
 
+from apps.generation import cost_basis
 from apps.generation.services import submission
 from apps.generation.services.paid_guard import PaidBudgetHold
 from apps.mcp_auth import controls
@@ -137,8 +138,7 @@ def submit(principal, priced, key, limit, quote=None):
         spent = quotes.consume(quote, values['id']) if quote is not None else None
         if spent is not None:
             raise QuoteUsed(spent)
-        cost = controls.booked_cents(values['model'], values['costCents'], values.get('duration'), values.get('resolution'),
-                                     values.get('referenceVideos'))
+        cost = cost_basis.user_price(values['model'], values['costCents'])
         if cost > limit:
             raise PriceChanged(cost)
         controls.admit_paid_submission(principal, cost)

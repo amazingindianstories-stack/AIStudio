@@ -135,7 +135,7 @@ class QuoteTests(TransactionTestCase):
                     quote = submission.quote_generation(self.actor, kind, json.loads(json.dumps(body)))
                     self.assertEqual((Generation.objects.count(), self.storage.primary.objects), (0, {}))
                     item = submission.submit_generation(self.actor, kind, json.loads(json.dumps(body)))
-                    self.assertEqual(quote, {'kind': kind, 'model': body['model'], 'costCents': item['costCents']})
+                    self.assertEqual(quote, {'kind': kind, 'model': body['model'], 'costCents': item['costCents'], 'priceCents': item['priceCents']})
                     Generation.objects.all().delete()
                     self.storage.primary.objects.clear()
 
@@ -147,7 +147,7 @@ class QuoteTests(TransactionTestCase):
             quote = submission.quote_upscale(self.actor, json.loads(json.dumps(precision)), origin=origin)
             self.assertEqual((Generation.objects.count(), self.storage.primary.objects), (0, {}))
             item = submission.submit_upscale(self.actor, json.loads(json.dumps(precision)), origin=origin)
-            self.assertEqual(quote, {'kind': 'image', 'model': 'Magnific Precision V2', 'costCents': item['costCents']})
+            self.assertEqual(quote, {'kind': 'image', 'model': 'Magnific Precision V2', 'costCents': item['costCents'], 'priceCents': item['priceCents']})
             with self.assertRaises(submission.Refused) as refused:
                 submission.quote_upscale(self.actor, {**precision, 'params': {**precision['params'], 'flavor': 'neon'}}, origin=origin)
             self.assertEqual((refused.exception.status, refused.exception.body), (400, {'error': 'Invalid flavor.'}))
@@ -158,8 +158,8 @@ class QuoteTests(TransactionTestCase):
         quote = submission.quote_finalize(self.actor, str(draft.id))
         self.assertEqual(Generation.objects.filter(source_generation_id=draft.id).count(), 0)
         final = submission.finalize_draft(self.actor, str(draft.id))
-        self.assertEqual(quote, {'kind': 'video', 'model': 'Seedance 2.5', 'costCents': final['costCents'], 'duration': 10,
-                                 'resolution': '1080p', 'referenceVideos': None})
+        self.assertEqual(quote, {'kind': 'video', 'model': 'Seedance 2.5', 'costCents': final['costCents'], 'priceCents': final['priceCents'],
+                                 'duration': 10, 'resolution': '1080p', 'referenceVideos': None})
 
     def test_agent_finals_and_upscales_admit_in_the_row_transaction_and_replay(self):
         now = enqueue.now_ms()

@@ -9,6 +9,11 @@ from apps.projects.models import Project
 from apps.library.models import Folder
 
 
+class TriggerSetIntegerField(models.IntegerField):
+    """An integer column a database trigger writes; inserts read the trigger's value back (RETURNING)."""
+    db_returning = True
+
+
 class GenerationNameOwner(models.Model):
     """One immutable name reservation, shared only by a draft and its finals."""
     id = models.UUIDField(primary_key=True)
@@ -53,8 +58,19 @@ class Generation(models.Model):
     project = models.ForeignKey(Project, on_delete=models.RESTRICT, db_column='project_id', null=True, db_index=False)
     folder = models.ForeignKey(Folder, on_delete=models.RESTRICT, db_column='folder_id', null=True, db_index=False)
     user_id = models.UUIDField(null=True)
+    # Provider cost (what ModelArk and the other providers bill) and how sure it is (apps.generation.cost_basis).
     cost_cents = models.IntegerField(default=0, db_default=0)
     cost_basis = models.TextField(default="estimated", db_default='estimated')
+    # The user price: cost plus the model's margin (admin_dashboard.PricePolicy) as it stood when the row was created.
+    # The trigger generation_user_price derives both from cost_cents on every write, so no code path can set a price
+    # apart from its cost; rows from before the column read their price as their cost (apps.generation.cost_basis.price_of).
+    price_cents = TriggerSetIntegerField(null=True)
+    price_margin_bps = TriggerSetIntegerField(null=True)
+    # Provider-reported usage behind a reconciled cost, e.g. {'tokens': [completion tokens per accepted task]} or
+    # {'generatedImages': 3, 'sizes': ['2048x2048', ...]}; null while the cost is an estimate.
+    provider_usage = models.JSONField(null=True)
+    # When the billing resolver last asked the provider about a billing_unconfirmed row (epoch ms).
+    cost_checked_at = models.BigIntegerField(null=True)
     is_favorite = models.BooleanField(default=False, db_default=False)
     favorited_at = models.BigIntegerField(null=True)
     task_id = models.TextField(null=True)
@@ -140,3 +156,52 @@ class GenerationNameChange(models.Model):
 
     class Meta:
         db_table = 'generation_name_changes'
+
+
+class DeletedGenerationCost(models.Model):
+    """What a deleted generation cost, kept when its row is deleted so spend still reconciles with the provider invoice.
+
+    One row per deleted generation, written in the delete's transaction (apps.generation.history_writes)."""
+    generation_id = models.UUIDField(primary_key=True)
+    user_id = models.UUIDField(null=True)
+    kind = models.TextField()
+    model = models.TextField()
+    provider_model = models.TextField(null=True)
+    status = models.TextField()
+    resolution = models.TextField(null=True)
+    duration = models.IntegerField(null=True)
+    task_id = models.TextField(null=True)
+    cost_cents = models.IntegerField()
+    price_cents = models.IntegerField()
+    cost_basis = models.TextField()
+    provider_usage = models.JSONField(null=True)
+    created_via = models.TextField(null=True)
+    mcp_token_id = models.UUIDField(null=True)
+    mcp_client_id = models.UUIDField(null=True)
+    created_at = models.BigIntegerField()
+    billed_at = models.BigIntegerField()
+    deleted_at = models.BigIntegerField()
+    deleted_by = models.UUIDField(null=True)
+
+    class Meta:
+        db_table = 'deleted_generation_costs'
+        indexes = [PostgreSQLIndex(name='deleted_generation_costs_billed_idx', fields=['billed_at']),
+                   PostgreSQLIndex(name='deleted_generation_costs_created_idx', fields=['created_at'])]
+
+
+class GenerationCostAdjustment(models.Model):
+    """One generation's cost before and after a correction run (manage.py reconcile_generation_costs), so every
+    correction is auditable and revertible. A row is applied at most once per run."""
+    id = models.UUIDField(primary_key=True, db_default=RandomUUID())
+    run_id = models.UUIDField()
+    generation_id = models.UUIDField()
+    category = models.TextField()
+    before = models.JSONField()
+    after = models.JSONField()
+    applied_at = models.BigIntegerField()
+    reverted_at = models.BigIntegerField(null=True)
+
+    class Meta:
+        db_table = 'generation_cost_adjustments'
+        constraints = [models.UniqueConstraint(fields=['run_id', 'generation_id'], name='generation_cost_adjustments_run_uniq')]
+        indexes = [PostgreSQLIndex(name='generation_cost_adjustments_gen_idx', fields=['generation_id'])]

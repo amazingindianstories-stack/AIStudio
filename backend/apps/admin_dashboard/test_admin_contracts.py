@@ -171,9 +171,55 @@ class AdminContractTests(TransactionTestCase):
         self.assertEqual(result['users'][0]['genCount'],4)
         self.assertEqual(result['users'][0]['costCents'],50)
         self.assertEqual(result['limits'],{'maxPromptLength':30000,'maxConcurrentJobs':8,'seedanceConcurrency':3,'mcpDailyCapCents':2000,'mcpActiveJobs':4,'boardAiMonthlyCapCents':10000000,'boardAiEnabled':1,'agentActiveRuns':2,'agentMaxStepsPerRun':40,'agentMaxRunCostCents':1000,'agentGlobalDailyCapCents':20000,'agentMaxConcurrentRuns':8,'agentAttachMaxMb':20,'agentAttachMaxVideoSeconds':300,'agentAttachMaxAudioSeconds':600,'agentAttachImages':1,'agentAttachDocuments':1,'agentAttachVideo':1,'agentAttachAudio':1})
-        self.assertEqual(len(result['pricing']),54)  # Includes both historical Omni 1.1 and current Omni 1.2 pricing, and the Seedance 2.5 4K token rows.
+        self.assertEqual(len(result['pricing']),39)  # Includes both historical Omni 1.1 and current Omni 1.2 pricing; ByteDance models price from provider_rates.
         self.assertNotIn('private',json.dumps(result))
         self.assertEqual(Pricing.objects.get(pk='Nano Banana Pro').unit_cost_cents,777)
+
+    def test_per_user_totals_keep_deleted_jobs_except_free_ones(self):
+        from apps.generation.history_writes import keep_cost
+        self.generation(cost_cents=30,cost_basis='reconciled')
+        rows=[self.generation(cost_cents=20,cost_basis='reconciled'),
+              self.generation(cost_cents=900,status='failed',cost_basis='billed_failed'),
+              self.generation(cost_cents=70,status='failed',cost_basis='billing_unconfirmed'),
+              self.generation(cost_cents=0,status='failed',cost_basis='not_billed')]
+        for row in rows:
+            keep_cost(row,fixtures.UID)
+            row.delete()
+        user=self.client.get('/api/admin/data').json()['users'][0]
+        self.assertEqual((user['genCount'],user['costCents'],user['reconciledCostCents'],user['estimatedCostCents'],
+                          user['unconfirmedCostCents'],user['priceCents']),(1,950,950,0,70,950))
+
+    def test_margins_and_dated_rates_save_from_real_json(self):
+        from apps.common.leases import now_ms
+        from .models import PricePolicy, ProviderRate
+        for margin in (0,2500):
+            response=self.post('price-policies',{'model':'Seedance 2.5','marginBps':margin})
+            self.assertEqual(response.status_code,200,response.content)
+            self.assertEqual(PricePolicy.objects.get(pk='Seedance 2.5').margin_bps,margin)
+            self.assertIn({'model':'Seedance 2.5','marginBps':margin},[{key:row[key] for key in ('model','marginBps')} for row in response.json()['pricePolicies']])
+        for margin in (2500.5,-1,100001,True,'2500',None):
+            self.assertEqual(self.post('price-policies',{'model':'Seedance 2.5','marginBps':margin}).status_code,400,margin)
+        self.assertEqual(PricePolicy.objects.get(pk='Seedance 2.5').margin_bps,2500)
+        later=now_ms()+86400000
+        source='https://docs.byteplus.com/en/docs/ModelArk/1544106'
+        response=self.post('provider-rates',{'providerModel':'dreamina-seedance-2-5-260628','component':'video_tokens','resolution':'1080p',
+                                             'videoInput':False,'unitCostCents':'1300','freeUnits':0,'effectiveFrom':later,'sourceUrl':source})
+        self.assertEqual(response.status_code,200,response.content)
+        video=ProviderRate.objects.get(provider_model='dreamina-seedance-2-5-260628',effective_from=later)
+        self.assertEqual((video.resolution,video.video_input,video.free_units,video.unit_cost_cents),('1080p',False,0,1300))
+        response=self.post('provider-rates',{'providerModel':'dola-seedream-5-5-261028','component':'image_output','maxPixels':2359296,
+                                             'unitCostCents':'2.5','freeUnits':0,'effectiveFrom':later,'sourceUrl':source})
+        self.assertEqual(response.status_code,200,response.content)
+        image=ProviderRate.objects.get(provider_model='dola-seedream-5-5-261028',effective_from=later)
+        self.assertEqual((image.max_pixels,image.free_units,str(image.unit_cost_cents.normalize())),(2359296,0,'2.5'))
+        refused={'maxPixels':1.5,'freeUnits':-1,'effectiveFrom':now_ms()-86400000}
+        for key,value in refused.items():
+            data={'providerModel':'dola-seedream-5-5-261028','component':'image_output','maxPixels':1000,'unitCostCents':'3',
+                  'freeUnits':0,'effectiveFrom':later+1,'sourceUrl':source,key:value}
+            self.assertEqual(self.post('provider-rates',data).status_code,400,key)
+        response=self.client.delete('/api/admin/provider-rates?id='+str(image.id))
+        self.assertEqual(response.status_code,200,response.content)
+        self.assertFalse(ProviderRate.objects.filter(pk=image.id).exists())
 
     def test_logs_sql_preview_keyset_totals_and_csv_evidence(self):
         moment=1700000000000
@@ -281,18 +327,18 @@ class AdminPureParityTests(SimpleTestCase):
     def test_default_pricing_matches_current_node_source(self):
         code='import {DEFAULT_PRICING} from "./src/lib/pricing.js";console.log(JSON.stringify(DEFAULT_PRICING));'
         result=oracle_run(['node','--import','tsx','--input-type=module','-e',code],capture_output=True,text=True,check=True,cwd=Path(__file__).resolve().parents[3])
-        from .default_pricing import DEFAULT_PRICING
+        from .default_pricing import DEFAULT_PRICING, SUPERSEDED
         # Magnific video upscaler rates (2026-10-14), Nano Banana 2.1 (2026-10-16), Gemini Omni Flash 1.1 (2026-10-18) and
-        # Board AI text rows (2026-10-29), GPT Image 2.5 (2026-11-04) GPT Image 2.6 and Seedream 5.5 (2026-11-14) and the Seedance 2.5 4K token rows (2026-11-28) postdate the frozen Node table. The retired Gemini Omni Flash row stays for its historical rows.
-        added = [row for row in DEFAULT_PRICING if row['unit'] == 'per_1000_frames' or row['model'].startswith(('GPT Image 2.5 ', 'GPT Image 2.6 ')) or row['model'] in ('Seedream 5.5', 'Seedream 5.5 · input image', 'Nano Banana 2.1', 'Gemini Omni Flash 1.1', 'Gemini Omni Flash 1.2', 'OmniHuman 2.0', 'Board AI text', 'Board AI text (advanced)', 'Board AI web search', 'Seedance 2.5 · 4k per-token', 'Seedance 2.5 · 4k per-token (video input)')]
-        self.assertEqual([row['model'] for row in added], ['OmniHuman 2.0', 'Seedream 5.5', 'Seedream 5.5 · input image', 'Nano Banana 2.1',
-                                                           'Seedance 2.5 · 4k per-token', 'Seedance 2.5 · 4k per-token (video input)',
+        # Board AI text rows (2026-10-29), GPT Image 2.5 (2026-11-04) and GPT Image 2.6 (2026-11-14) postdate the frozen Node table. The retired Gemini Omni Flash row stays for its historical rows.
+        # The ByteDance rows (2026-12-03) left for the dated provider rate table.
+        added = [row for row in DEFAULT_PRICING if row['unit'] == 'per_1000_frames' or row['model'].startswith(('GPT Image 2.5 ', 'GPT Image 2.6 ')) or row['model'] in ('Nano Banana 2.1', 'Gemini Omni Flash 1.1', 'Gemini Omni Flash 1.2', 'Board AI text', 'Board AI text (advanced)', 'Board AI web search')]
+        self.assertEqual([row['model'] for row in added], ['Nano Banana 2.1',
                                                            *[f'GPT Image {version} {name}{suffix}' for version in ('2.5', '2.6') for name in ('Sunburst', 'Flare')
                                                              for suffix in ('', ' · text input', ' · image input', ' · image output')],
                                                            'Gemini Omni Flash 1.1', 'Gemini Omni Flash 1.2', 'Magnific Video Creative',
                                                            'Magnific Video Creative Turbo', 'Magnific Video Precision', 'Magnific Video Topaz',
                                                            'Board AI text', 'Board AI text (advanced)', 'Board AI web search'])
-        self.assertEqual(json.loads(result.stdout), [row for row in DEFAULT_PRICING if row not in added])
+        self.assertEqual([row for row in json.loads(result.stdout) if row['model'] not in SUPERSEDED], [row for row in DEFAULT_PRICING if row not in added])
         omni = next(row for row in added if row['model'] == 'Gemini Omni Flash 1.1')
         self.assertEqual((omni['unitCostCents'], omni['unit']), (11, 'per_second'))
         current = next(row for row in added if row['model'] == 'Gemini Omni Flash 1.2')

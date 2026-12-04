@@ -43,6 +43,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { formatCost } from "@/lib/format-cost";
+import { costBasisForGeneration, costLabel } from "@/lib/cost-basis";
 import { LIMIT_DEFINITIONS, USER_LIMIT_DEFINITIONS } from "@/lib/limits";
 import { cn } from "@/lib/utils";
 import { apiFetch } from "@/lib/api";
@@ -51,6 +52,7 @@ import { AdminErrorsTab } from "./AdminErrorsTab";
 import { AdminAiUsageTab } from "./AdminAiUsageTab";
 import { AdminWorkspaceTab } from "./AdminWorkspaceTab";
 import { AdminBoardLogsTab } from "./AdminBoardLogsTab";
+import { AdminProviderPricing } from "./AdminProviderPricing";
 import { apiErrorMessage } from "@/lib/api-error";
 
 /** Mirrors ACTIVITY_PAGE_SIZE in admin-activity.ts. Copied rather than imported
@@ -63,6 +65,23 @@ const CHART_COLORS = ["#34d399", "#60a5fa", "#f472b6", "#fbbf24", "#a78bfa", "#f
 
 /** The ingress gateway refused the route: this deployment keeps the operation off (not a failure). */
 const OPERATION_OFF = "PREVIEW_OPERATION_DISABLED";
+/** Badge colors per cost basis (backend apps/generation/cost_basis.py). */
+const COST_BASIS_TONES = {
+  reconciled: "bg-emerald-500/12 text-emerald-300",
+  billed_failed: "bg-rose-500/12 text-rose-300",
+  estimated: "bg-amber-400/12 text-amber-200",
+  billing_unconfirmed: "bg-orange-500/15 text-orange-200",
+  cancelled_billing_unconfirmed: "bg-orange-500/15 text-orange-200",
+  not_billed: "bg-white/8 text-white/55",
+  cancelled_before_submission: "bg-white/8 text-white/55",
+};
+
+/** "$x reconciled · $y estimated", plus what may have been billed when there is any. */
+function spendBreakdown({ reconciledCostCents, estimatedCostCents, unconfirmedCostCents }) {
+  const parts = [`${formatCost(reconciledCostCents ?? 0)} reconciled`, `${formatCost(estimatedCostCents ?? 0)} estimated`];
+  if (unconfirmedCostCents > 0) parts.push(`≈${formatCost(unconfirmedCostCents)} unconfirmed, not in total`);
+  return parts.join(" · ");
+}
 
 export function AdminDashboard() {
   const [data, setData] = useState(null);
@@ -270,8 +289,8 @@ function Overview({ data }) {
   // "over the newest 500".
   const {
     totalCostCents,
-    reconciledCostCents,
     estimatedCostCents,
+    deletedCostCents,
     totalGenerations,
     byKind,
     byModel,
@@ -292,7 +311,9 @@ function Overview({ data }) {
         <Stat
           label="Recorded spend"
           value={estimatedCostCents > 0 ? `≈${formatCost(totalCostCents)}` : formatCost(totalCostCents)}
-          detail={`${formatCost(reconciledCostCents)} reconciled · ${formatCost(estimatedCostCents)} estimated`}
+          detail={`${spendBreakdown(data.stats)}${
+            deletedCostCents > 0 ? ` · ${formatCost(deletedCostCents)} more on deleted jobs` : ""
+          }`}
         />
         <Stat label="Generations" value={totalGenerations.toLocaleString()} />
         <Stat label="Users" value={String(data.users.length)} />
@@ -762,9 +783,7 @@ function UsersTab({
                 <td className="px-3 py-2 tabular-nums">{user.genCount}</td>
                 <td className="px-3 py-2 tabular-nums">
                   <span>{user.estimatedCostCents > 0 ? "≈" : ""}{formatCost(user.costCents)}</span>
-                  <span className="mt-0.5 block text-[10px] text-muted">
-                    {formatCost(user.reconciledCostCents)} reconciled · {formatCost(user.estimatedCostCents)} estimated
-                  </span>
+                  <span className="mt-0.5 block text-[10px] text-muted">{spendBreakdown(user)}</span>
                 </td>
                 <td className="px-3 py-2">
                   <button
@@ -1412,6 +1431,7 @@ function LogsTab({
   const [totalCostCents, setTotalCostCents] = useState(0);
   const [reconciledCostCents, setReconciledCostCents] = useState(0);
   const [estimatedCostCents, setEstimatedCostCents] = useState(0);
+  const [unconfirmedCostCents, setUnconfirmedCostCents] = useState(0);
   const [nextCursor, setNextCursor] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -1464,6 +1484,7 @@ function LogsTab({
         setTotalCostCents(page.totalCostCents);
         setReconciledCostCents(page.reconciledCostCents);
         setEstimatedCostCents(page.estimatedCostCents);
+        setUnconfirmedCostCents(page.unconfirmedCostCents ?? 0);
         setNextCursor(page.nextCursor);
       } catch {
         if (mine !== seq.current) return;
@@ -1576,7 +1597,7 @@ function LogsTab({
             {total > 0 && (
               <>
                 {" "}· {estimatedCostCents > 0 ? "≈" : ""}{formatCost(totalCostCents)} recorded
-                {" "}({formatCost(reconciledCostCents)} reconciled · {formatCost(estimatedCostCents)} estimated)
+                {" "}({spendBreakdown({ reconciledCostCents, estimatedCostCents, unconfirmedCostCents })})
               </>
             )}
           </>
@@ -1637,21 +1658,17 @@ function LogsTab({
                   )}
                 </td>
                 <td className="px-3 py-2 tabular-nums">
-                  <span>{g.costBasis === "estimated" ? "≈" : ""}{formatCost(g.costCents)}</span>
+                  <span title={g.priceCents !== g.costCents ? `Charged ${formatCost(g.priceCents)}` : undefined}>
+                    {costLabel(g, g.costCents).text}
+                  </span>
                   <span
                     className={cn(
-                      "ml-1.5 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide",
-                      g.costBasis === "reconciled"
-                        ? "bg-emerald-500/12 text-emerald-300"
-                        : "bg-amber-400/12 text-amber-200"
+                      "ml-1.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide",
+                      COST_BASIS_TONES[costBasisForGeneration(g)]
                     )}
-                    title={
-                      g.costBasis === "reconciled"
-                        ? "Reconciled from provider-reported usage"
-                        : "Estimated from the configured pricing table"
-                    }
+                    title={costLabel(g).title}
                   >
-                    {g.costBasis}
+                    {costBasisForGeneration(g).replaceAll("_", " ")}
                   </span>
                 </td>
                 <td
@@ -1916,8 +1933,12 @@ function PricingTab({ data, reload }) {
   // Per-model save state: "saving", "saved" or an error message.
   const [saveState, setSaveState] = useState({});
   // The server returns rows in storage order, which moves a row after each save; keep a stable order.
+  // ByteDance models price from the provider rate table; their old rows are superseded and no longer editable.
   const pricingRows = useMemo(
-    () => [...data.pricing].sort((a, b) => a.model.localeCompare(b.model, undefined, { numeric: true, sensitivity: "base" })),
+    () =>
+      data.pricing
+        .filter((p) => !p.superseded)
+        .sort((a, b) => a.model.localeCompare(b.model, undefined, { numeric: true, sensitivity: "base" })),
     [data.pricing]
   );
   const save = async (model, unitCostCents, unit) => {
@@ -1940,71 +1961,70 @@ function PricingTab({ data, reload }) {
     }
   };
   return (
-    <div className="space-y-2">
-      <div className="space-y-1 text-xs text-white/45">
-        <p>
-          Cost applied to each generation, in cents, and stored on the row when
-          it is created — editing a rate affects future generations only, never
-          past totals.
-        </p>
-        <p>
-          <span className="text-white/60">Images:</span> per image × resolution
-          factor (1K ×1, 2K ×1.5, 4K ×3).{" "}
-          <span className="text-white/60">GPT Image 2.5:</span> the per-image
-          rate is a 1024x1024 high-quality estimate, scaled by the exact size&apos;s
-          pixels over 1024x1024 and by quality; the per-1M-token rows set the
-          final charge from the tokens OpenAI reports.{" "}
-          <span className="text-white/60">Videos:</span> per second × duration ×
-          resolution factor (480p ×0.44, 720p ×1, 1080p ×2.46; Gemini Omni
-          Flash 1.1 360p ×1/3), where the base rate is the 720p rate.
-        </p>
-        <p>
-          A <span className="text-white/60">· audio</span> row is a surcharge
-          added on top of its base model, at the same duration, and only when
-          the generation requested audio. These are estimates — calibrate them
-          against a real provider invoice.
-        </p>
-      </div>
-      <div className="scroll-thin overflow-x-auto rounded-xl border border-line">
-        <table className="w-full min-w-[680px] text-sm">
-          <thead className="bg-ink-800 text-left text-xs uppercase tracking-wide text-muted">
-            <tr>
-              <th className="px-3 py-2">Model</th>
-              <th className="px-3 py-2">Unit</th>
-              <th className="px-3 py-2">Cost (cents)</th>
-              <th className="px-3 py-2">Notes</th>
-            </tr>
-          </thead>
-          <tbody>
-            {pricingRows.map((p) => (
-              <tr key={p.model} className="border-t border-line">
-                <td className="px-3 py-2 font-medium">{p.model}</td>
-                <td className="px-3 py-2 text-xs text-white/55">{{ per_1000_images: "per 1,000 images", per_1000_frames: "per 1,000 frames", per_million_tokens: "per 1M tokens" }[p.unit] ?? p.unit}</td>
-                <td className="px-3 py-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      defaultValue={p.unitCostCents}
-                      aria-label={`Cost in cents for ${p.model}`}
-                      onBlur={(e) =>
-                        save(p.model, Number(e.target.value), p.unit)
-                      }
-                      className="w-24 rounded-lg border border-line bg-ink-700 px-2 py-1 text-sm outline-none focus:border-brand/40"
-                    />
-                    {saveState[p.model] === "saving" && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-white/40" />}
-                    {saveState[p.model] === "saved" && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
-                  </div>
-                  {saveState[p.model] && !["saving", "saved"].includes(saveState[p.model]) && (
-                    <p role="alert" className="mt-1 max-w-[12rem] text-xs text-red-300">{saveState[p.model]}</p>
-                  )}
-                </td>
-                <td className="max-w-[26rem] px-3 py-2 text-xs leading-snug text-muted">
-                  {p.notes}
-                </td>
+    <div className="space-y-6">
+      <AdminProviderPricing rates={data.providerRates} policies={data.pricePolicies} />
+      <div className="space-y-2">
+        <h3 className="text-sm font-medium text-white/80">Other providers</h3>
+        <div className="space-y-1 text-xs text-white/45">
+          <p>
+            Cost applied to each generation, in cents, and stored on the row when
+            it is created. Editing a rate affects future generations only, never
+            past totals.
+          </p>
+          <p>
+            <span className="text-white/60">Images:</span> per image × resolution
+            factor (1K ×1, 2K ×1.5, 4K ×3).{" "}
+            <span className="text-white/60">GPT Image 2.5:</span> the per-image
+            rate is a 1024x1024 high-quality estimate, scaled by the exact size&apos;s
+            pixels over 1024x1024 and by quality; the per-1M-token rows set the
+            final charge from the tokens OpenAI reports.{" "}
+            <span className="text-white/60">Videos:</span> per second × duration ×
+            resolution factor (480p ×0.44, 720p ×1, 1080p ×2.46; Gemini Omni
+            Flash 1.1 360p ×1/3), where the base rate is the 720p rate.
+          </p>
+          <p>These are estimates; calibrate them against a real provider invoice.</p>
+        </div>
+        <div className="scroll-thin overflow-x-auto rounded-xl border border-line">
+          <table className="w-full min-w-[680px] text-sm">
+            <thead className="bg-ink-800 text-left text-xs uppercase tracking-wide text-muted">
+              <tr>
+                <th className="px-3 py-2">Model</th>
+                <th className="px-3 py-2">Unit</th>
+                <th className="px-3 py-2">Cost (cents)</th>
+                <th className="px-3 py-2">Notes</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {pricingRows.map((p) => (
+                <tr key={p.model} className="border-t border-line">
+                  <td className="px-3 py-2 font-medium">{p.model}</td>
+                  <td className="px-3 py-2 text-xs text-white/55">{{ per_1000_images: "per 1,000 images", per_1000_frames: "per 1,000 frames", per_million_tokens: "per 1M tokens" }[p.unit] ?? p.unit}</td>
+                  <td className="px-3 py-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        defaultValue={p.unitCostCents}
+                        aria-label={`Cost in cents for ${p.model}`}
+                        onBlur={(e) =>
+                          save(p.model, Number(e.target.value), p.unit)
+                        }
+                        className="w-24 rounded-lg border border-line bg-ink-700 px-2 py-1 text-sm outline-none focus:border-brand/40"
+                      />
+                      {saveState[p.model] === "saving" && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-white/40" />}
+                      {saveState[p.model] === "saved" && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+                    </div>
+                    {saveState[p.model] && !["saving", "saved"].includes(saveState[p.model]) && (
+                      <p role="alert" className="mt-1 max-w-[12rem] text-xs text-red-300">{saveState[p.model]}</p>
+                    )}
+                  </td>
+                  <td className="max-w-[26rem] px-3 py-2 text-xs leading-snug text-muted">
+                    {p.notes}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

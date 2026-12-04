@@ -4,7 +4,7 @@ from pathlib import Path
 import threading
 import time
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 from .model_registry import MODEL_REGISTRY, provider_model_id
 from .providers.seedream import seedream_payload, resolve_seedream_references, generate_image
 from apps.integrations.transport import HttpResult, HttpTransport, ProviderError
@@ -93,8 +93,18 @@ class PureProviderParityTests(SimpleTestCase):
         added_limits = ('referenceAudioSeconds', 'referenceVideoSeconds')
         frozen = [{**item, 'capabilities': {key: value for key, value in item['capabilities'].items() if key not in added_limits}}
                   for item in frozen]
-        self.assertEqual(expected['models'], frozen)
-        self.assertEqual(expected['modelIds'], [None if value in pro else provider_model_id(value, {}) for value in request['modelIds']])
+        # ByteDance models price from the dated provider rate table (2026-12-03): their pricing-row keys are gone, and
+        # Seedance 2.0 Mini names the Mini model instead of Fast.
+        mini = 'dreamina-seedance-2-0-mini-260615'
+        def repriced(item):
+            if item['id'] not in ('seedance', 'seedance-20-mini', 'seedance-25'):
+                return item
+            dropped = {'audioPricingKey', 'tokenPricingKey', 'videoInputTokenPricingKey', 'usageCost', 'providerModelEnv'}
+            item = {key: value for key, value in item.items() if key not in dropped or (key == 'providerModelEnv' and item['id'] != 'seedance-20-mini')}
+            return {**item, 'providerModelId': mini} if item['id'] == 'seedance-20-mini' else item
+        self.assertEqual([repriced(item) for item in expected['models']], frozen)
+        model_ids = [mini if value == 'dreamina-seedance-2-0-fast-260128' else value for value in expected['modelIds']]
+        self.assertEqual(model_ids, [None if value in pro else provider_model_id(value, {}) for value in request['modelIds']])
         def capture(call):
             try:
                 return {'value': call()}
@@ -159,15 +169,6 @@ class PureProviderParityTests(SimpleTestCase):
         with self.assertRaisesRegex(ValueError, 'Seedream 5.5 requires 1K'):
             seedream_payload({'model': 'seedream-5-5', 'prompt': 'x', 'resolution': '4K'}, env)
         self.assertEqual(seedream_payload({'model': 'seedream-5-5', 'prompt': 'x'}, {'SEEDREAM_55_MODEL': 'pinned'})['model'], 'pinned')
-
-    def test_seedream_55_cost_is_flat_output_plus_input_images(self):
-        from .services.pricing import compute_cost
-        cost = lambda refs, pricing=(): compute_cost({'model': 'Seedream 5.5', 'width': 2048, 'height': 2048, 'referenceCount': refs}, list(pricing))
-        self.assertEqual([cost(0), cost(3), cost(10)], [2, 4, 10])
-        custom = [{'model': 'Seedream 5.5', 'unit': 'per_1000_images', 'unitCostCents': 3000},
-                  {'model': 'Seedream 5.5 \u00b7 input image', 'unit': 'per_1000_images', 'unitCostCents': 1000}]
-        self.assertEqual(cost(2, custom), 5)
-        self.assertEqual(compute_cost({'model': 'Seedream 5.0 Pro', 'width': 1024, 'height': 1024, 'referenceCount': 0}, []), 5)
 
     def test_seedream_55_background_is_validated_and_stored(self):
         from .services.enqueue import InvalidRequest, validate_seedream_background
@@ -241,27 +242,6 @@ class PureProviderParityTests(SimpleTestCase):
             with self.assertRaisesRegex(InvalidRequest, phrase):
                 validate_seedream_background(item, options)
 
-    def test_seedream_55_layer_source_may_be_one_named_asset_image(self):
-        from unittest.mock import patch
-        from .services import enqueue
-        hero = {'kind': 'character', 'name': 'Hero', 'slug': 'hero', 'images': ['/api/media/assets/hero.png']}
-        item = {'model': 'Seedream 5.5', 'prompt': '@hero split', 'aspectRatio': '1:1',
-                'submissionInput': {'layers': {'maxImages': 30}}}
-        with patch.object(enqueue, 'read_pricing', lambda: []):
-            with patch.object(enqueue, 'assets', lambda user_id: [hero]):
-                self.assertEqual(enqueue.quote_image(item, {}, None), 61)
-                with self.assertRaisesRegex(enqueue.InvalidRequest, 'exactly one source image; this prompt resolves to 2'):
-                    enqueue.quote_image(item, {'referenceImages': ['data:image/png;base64,AA==']}, None)
-            with patch.object(enqueue, 'assets', lambda user_id: [{**hero, 'images': hero['images'] * 2}]):
-                with self.assertRaisesRegex(enqueue.InvalidRequest, 'exactly one source image; this prompt resolves to 2'):
-                    enqueue.quote_image(item, {}, None)
-
-    def test_seedream_55_layer_cost_bills_every_returned_image(self):
-        from .services.pricing import compute_cost
-        base = {'model': 'Seedream 5.5', 'referenceCount': 1, 'submissionInput': {'layers': {'maxImages': 30}}}
-        self.assertEqual(compute_cost(base, []), 61)  # 30 x $0.02 + $0.008 reserved at admission
-        self.assertEqual(compute_cost({**base, 'outputImages': 13}, []), 27)  # 13 x $0.02 + $0.008 once billed
-
     def test_seedream_5_pro_payload_has_no_background(self):
         payload = seedream_payload({'prompt': 'x', 'background': 'transparent'}, {})
         self.assertEqual(payload['model'], 'dola-seedream-5-0-pro-260628')
@@ -328,3 +308,39 @@ class PureProviderParityTests(SimpleTestCase):
         signal.cancelled.set()
         with self.assertRaises(QueueExecutionDeadlineError):
             signal.wait(1)
+
+
+class SeedreamPricingTests(TestCase):
+    """Seedream prices from the provider rate table (apps.generation.provider_cost), so these read the database."""
+
+    def test_seedream_55_bills_each_output_at_its_pixel_tier_plus_input_images(self):
+        from .services.pricing import compute_cost
+        cost = lambda refs, pricing=(): compute_cost({'model': 'Seedream 5.5', 'width': 2048, 'height': 2048, 'referenceCount': refs}, list(pricing))
+        # 2048x2048 is 4.19 megapixels, the $0.035 tier, plus $0.008 an input.
+        self.assertEqual([cost(0), cost(3), cost(10)], [4, 6, 12])
+        retired = [{'model': 'Seedream 5.5', 'unit': 'per_1000_images', 'unitCostCents': 3000},
+                   {'model': 'Seedream 5.5 \u00b7 input image', 'unit': 'per_1000_images', 'unitCostCents': 1000}]
+        self.assertEqual(cost(2, retired), cost(2), 'the old pricing rows no longer price it')
+        self.assertEqual(compute_cost({'model': 'Seedream 5.0 Pro', 'width': 1024, 'height': 1024, 'referenceCount': 0}, []), 5)
+
+    def test_seedream_55_layer_source_may_be_one_named_asset_image(self):
+        from unittest.mock import patch
+        from .services import enqueue
+        hero = {'kind': 'character', 'name': 'Hero', 'slug': 'hero', 'images': ['/api/media/assets/hero.png']}
+        item = {'model': 'Seedream 5.5', 'prompt': '@hero split', 'aspectRatio': '1:1',
+                'submissionInput': {'layers': {'maxImages': 30}}}
+        with patch.object(enqueue, 'read_pricing', lambda: []):
+            with patch.object(enqueue, 'assets', lambda user_id: [hero]):
+                self.assertEqual(enqueue.quote_image(item, {}, None), 106)
+                with self.assertRaisesRegex(enqueue.InvalidRequest, 'exactly one source image; this prompt resolves to 2'):
+                    enqueue.quote_image(item, {'referenceImages': ['data:image/png;base64,AA==']}, None)
+            with patch.object(enqueue, 'assets', lambda user_id: [{**hero, 'images': hero['images'] * 2}]):
+                with self.assertRaisesRegex(enqueue.InvalidRequest, 'exactly one source image; this prompt resolves to 2'):
+                    enqueue.quote_image(item, {}, None)
+
+    def test_seedream_55_layer_cost_bills_every_returned_image(self):
+        from .services.pricing import compute_cost
+        base = {'model': 'Seedream 5.5', 'referenceCount': 1, 'submissionInput': {'layers': {'maxImages': 30}}}
+        # 2048x2048 (the 2K default) is in the $0.035 tier: 30 x $0.035 + $0.008 reserved at admission
+        self.assertEqual(compute_cost(base, []), 106)
+        self.assertEqual(compute_cost({**base, 'outputImages': 13}, []), 46)  # 13 x $0.035 + $0.008 once billed

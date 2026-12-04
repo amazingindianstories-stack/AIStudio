@@ -8,7 +8,9 @@ from django.conf import settings
 from django.db import connection
 
 from apps.authentication.models import User
+from apps.generation.cost_basis import FREE, UNCONFIRMED
 from apps.generation.model_registry import model_definition
+from apps.generation.provider_cost import reconciles_from_tokens
 from apps.generation.models import Generation as GenerationRow
 from apps.mcp_auth.controls import ACTIVE_STATUSES, counted_cents
 from apps.mcp_auth.policy import AGENT_ORIGINS
@@ -184,15 +186,19 @@ def output_of(item, resolved, *, variants):
             'resourceUri': resource_uri(item['id'], 'original')}
 
 
-def cost_of(item, definition, via):
-    """The stored cost, plus ``bookedCents``: what the job counts against the agent caps now (``get_account``'s rule)."""
-    cents = item.get('costCents') or 0
-    booked = counted_cents(item['model'], item['status'], item['costBasis'], cents, item.get('duration'),
-                           item.get('resolution'), item.get('referenceVideos')) if via in AGENT_ORIGINS else 0
+def cost_of(item, via):
+    """The user price and how sure it is, plus ``bookedCents``: what the job counts against the agent caps now
+    (``get_account``'s rule)."""
+    cents = item.get('priceCents', item.get('costCents')) or 0
+    booked = counted_cents(item['costBasis'], cents) if via in AGENT_ORIGINS else 0
     cost = {'cents': cents, 'display': dollars(cents), 'basis': item['costBasis'], 'bookedCents': booked}
-    if definition.get('usageCost') and item['costBasis'] == 'estimated' and item['status'] in ACTIVE_STATUSES:
+    if reconciles_from_tokens(item['model']) and item['costBasis'] == 'estimated' and item['status'] in ACTIVE_STATUSES:
         cost['note'] = (f'Billed from provider tokens when it finishes; counted at {dollars(booked)} until then.'
                         if via in AGENT_ORIGINS else 'Billed from provider tokens when it finishes.')
+    elif item['costBasis'] in FREE:
+        cost['note'] = 'Not billed: the provider charged nothing for this job.'
+    elif item['costBasis'] in UNCONFIRMED:
+        cost['note'] = 'Unconfirmed: the provider may have billed this job; it counts at its estimate until confirmed.'
     return cost
 
 
@@ -222,7 +228,7 @@ def generation_of(item, found, resolved, *, detail):
         'createdBy': ({'id': item['userId'], 'name': found['users'][item['userId']]}
                       if item.get('userId') in found['users'] else None),
         'createdAt': iso(item['createdAt']), 'completedAt': iso(item.get('completedAt')),
-        'cost': cost_of(item, definition, found['via'].get(item['id'])),
+        'cost': cost_of(item, found['via'].get(item['id'])),
         'canCancel': bool(item['canCancel']),
         'error': error_of(item),
         'outputs': ([output_of(item, resolved, variants=FULL_VARIANTS if detail == 'full' else SUMMARY_VARIANTS)]

@@ -14,6 +14,7 @@ from uuid import uuid4
 from django.db import transaction
 
 from apps.common.leases import now_ms
+from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.generation.model_registry import model_definition
 from apps.generation.providers import omni, omnihuman, seedance
@@ -25,8 +26,8 @@ ACTIVE = ('queued', 'running')
 UNSETTLED = ('requested', 'uncertain')
 PENDING = 'pending'   # asked by a caller without provider credentials; the generation worker sends it
 DEFERRED = 'Cancellation requested. Veevee is asking the provider to stop this generation.'
-COST_UNCONFIRMED = 'cancelled_billing_unconfirmed'
-COST_UNSUBMITTED = 'cancelled_before_submission'
+COST_UNCONFIRMED = cost_basis.CANCELLED_BILLING_UNCONFIRMED
+COST_UNSUBMITTED = cost_basis.CANCELLED_BEFORE_SUBMISSION
 ADAPTERS = {'byteplus': (seedance.get_video_task, seedance.cancel_video_task),
             'omni': (omni.get_cancel_status, omni.cancel_video_task),
             'omnihuman': (omnihuman.get_video_task, omnihuman.cancel_video_task)}

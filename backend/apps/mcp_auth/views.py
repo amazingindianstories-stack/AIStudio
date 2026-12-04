@@ -261,10 +261,15 @@ def authorize_decision(request):
 # --- Personal access tokens and connected apps (cookie session) --------------------------------------
 
 def spend_by_grant(user_id, now):
-    from apps.generation.models import Generation
-    rows = (Generation.objects.filter(user_id=user_id, created_via__in=policy.AGENT_ORIGINS, created_at__gt=now - policy.DAY_MS)
-            .exclude(cost_basis=controls.FREE_COST_BASIS).values('mcp_token_id').annotate(total=Sum('cost_cents')))
-    return {str(row['mcp_token_id']): row['total'] or 0 for row in rows}
+    from apps.generation import cost_basis
+    from apps.generation.models import DeletedGenerationCost, Generation
+    spend = {}
+    for model in (Generation, DeletedGenerationCost):
+        rows = (model.objects.filter(user_id=user_id, created_via__in=policy.AGENT_ORIGINS, created_at__gt=now - policy.DAY_MS)
+                .exclude(cost_basis__in=controls.FREE_COST_BASIS).values('mcp_token_id').annotate(total=Sum(cost_basis.PRICE)))
+        for row in rows:
+            spend[str(row['mcp_token_id'])] = spend.get(str(row['mcp_token_id']), 0) + (row['total'] or 0)
+    return spend
 
 
 def access_overview(user):

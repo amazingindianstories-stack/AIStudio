@@ -47,10 +47,11 @@ just after storage completes.
 
 ## Activation and live acceptance
 
-Default availability is off. Default pricing is explicitly unknown, not free;
-set a positive `OmniHuman 2.0` per-second admin rate before admitting requests.
-The API reference does not publish a price, and task responses report no cost
-or usage.
+Default availability is off. Cost comes from the provider rate table
+(`docs/architecture/pricing.md`): 7 cents per output second, the BytePlus list
+price at https://www.byteplus.com/en/product/OmniHuman. The API reference
+publishes no price, and task responses report no cost or usage, so a job keeps
+its estimate.
 
 An approved deployment needs:
 
@@ -58,7 +59,7 @@ An approved deployment needs:
 - `GOAL4_PREVIEW_PORTRAIT_CONFIGURATION` on the generation worker. With the
   switch on, the worker receives the BytePlus key pair from its `read_environment`
   and refuses to start without it. No new secret is needed.
-- A confirmed account price.
+- A rate in the provider rate table (seeded at the list price).
 
 With the switch on, the generation worker also allows the result host
 `v16m-default.tiktokcdn.com`, observed in the approved live canary. Do not add

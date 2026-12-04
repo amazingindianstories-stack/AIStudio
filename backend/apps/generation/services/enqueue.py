@@ -671,7 +671,7 @@ def finish_enqueue(item, prepared, identifier, now, user_id):
     row = persist(result)
     from apps.generation.serialization import generation_item
     public = generation_item(row)
-    result['filename'] = public['filename']
+    result.update(filename=public['filename'], priceCents=public['priceCents'])
     result.update({key: public[key] for key in ('imageQuality', 'imageBackground') if key in public})
     log_activity(user_id,'generate',{'id':str(identifier),'kind':item['kind'],'model':item['model'],'costCents':prepared['costCents']})
     if warnings:

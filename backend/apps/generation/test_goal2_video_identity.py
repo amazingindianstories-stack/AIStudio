@@ -73,7 +73,7 @@ class Goal2VideoIdentityTests(TransactionTestCase):
                 def save(url, ext, identifier, metadata):
                     return persistence.save_buffer_with_metadata(sources[url], ext, identifier, metadata)
                 deps = poller.Dependencies(mock=lambda: False, now=lambda: 10000, publish=lambda item: None,
-                    pricing=lambda: [], save_url=save,
+                    save_url=save,
                     get_video=lambda task, **kwargs: {'status': 'succeeded', 'videoUrl': tasks[task].reference_videos[0], 'outputFormat': 'mov'})
                 with patch.object(persistence, 'get_storage', return_value=storage):
                     # Callback order 3,1,2 followed by duplicate 1,3,2.

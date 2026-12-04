@@ -6,6 +6,7 @@ from django.db import connection, transaction
 from django.db.models import Q
 
 from apps.common.leases import now_ms
+from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.generation.serialization import generation_item
 from .queue_snapshot import SQL as SNAPSHOT_SQL
@@ -111,11 +112,15 @@ def reap_stale_running_images(*, now=None):
         Q(worker_lease_until__isnull=True) | Q(worker_lease_until__lte=now)).filter(
         Q(kind__in=('image', 'video', 'text')))
     # A row that died between the provider's acceptance and its receipt may be billed: keep the marker the delete and retry flows read.
-    uncertain = stale.filter(provider_status=SUBMISSION_PENDING).update(
-        status='failed', provider_status=SUBMISSION_UNCERTAIN, completed_at=now, updated_at=now,
+    uncertain = stale.filter(provider_status__in=(SUBMISSION_PENDING, SUBMISSION_UNCERTAIN)).update(
+        status='failed', provider_status=SUBMISSION_UNCERTAIN, completed_at=now, updated_at=now, cost_basis=cost_basis.BILLING_UNCONFIRMED,
         error='Generation timed out - the server process was interrupted. It may still have been accepted by the provider; check before retrying.')
     from .audio_submission import reap_stale_audio
-    return uncertain + stale.update(status='failed', error='Generation timed out - the server process was interrupted.', completed_at=now, updated_at=now) + reap_stale_audio(now=now)
+    interrupted = {'status': 'failed', 'error': 'Generation timed out - the server process was interrupted.', 'completed_at': now, 'updated_at': now}
+    # A video marks SUBMISSION_PENDING before its provider call, so one without the marker never reached the provider.
+    # Image and text calls carry no marker and may have been answered (and billed) before the process died.
+    unsent = stale.filter(kind='video').update(**interrupted, cost_cents=0, cost_basis=cost_basis.NOT_BILLED)
+    return uncertain + unsent + stale.update(**interrupted, cost_basis=cost_basis.BILLING_UNCONFIRMED) + reap_stale_audio(now=now)
 
 
 def queue_position(identifier, *, now=None):

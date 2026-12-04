@@ -15,7 +15,9 @@ from apps.library.services.folder_engine import move_generations
 from apps.library.services.idempotency import MISSING, OrganizationError, now_ms
 from apps.library.views import body_or_empty
 from apps.projects import visibility
-from .models import Generation
+from .cost_basis import item_price
+from .model_registry import provider_model_id
+from .models import DeletedGenerationCost, Generation
 from .serialization import generation_item
 
 
@@ -52,6 +54,18 @@ def patch_metadata(body):
     return generation_item(row) if row else None
 
 
+def keep_cost(item, actor_id):
+    """Record what a generation cost before its row is deleted, so spend still reconciles with the provider invoice
+    and still counts against agent caps (apps.mcp_auth.controls)."""
+    DeletedGenerationCost.objects.create(
+        generation_id=item.id, user_id=item.user_id, kind=item.kind, model=item.model, provider_model=provider_model_id(item.model),
+        status=item.status, resolution=item.resolution, duration=item.duration, task_id=item.task_id,
+        cost_cents=item.cost_cents or 0, price_cents=item_price(item), cost_basis=item.cost_basis,
+        provider_usage=item.provider_usage, created_via=item.created_via, mcp_token_id=item.mcp_token_id, mcp_client_id=item.mcp_client_id,
+        created_at=item.created_at, billed_at=item.completed_at or item.submitted_at or item.created_at,
+        deleted_at=now_ms(), deleted_by=actor_id)
+
+
 def history_mutation(request, user):
     try:
         if request.method == 'PATCH':
@@ -83,7 +97,10 @@ def history_mutation(request, user):
                     'message':'Active or uncertain generation work must finish or be reconciled before deletion.'},status=409)
             detail = {'id': identifier, 'kind': item.kind, 'model': item.model,
                 'prompt': item.prompt.encode('utf-16-le', errors='surrogatepass')[:240].decode('utf-16-le', errors='surrogatepass'),
-                'ownerId': str(item.user_id) if item.user_id else None}
+                'ownerId': str(item.user_id) if item.user_id else None,
+                'costCents': item.cost_cents, 'priceCents': item_price(item), 'costBasis': item.cost_basis,
+                'resolution': item.resolution, 'duration': item.duration, 'taskId': item.task_id}
+            keep_cost(item, user.id)
             item.delete()
             log_activity(user.id, 'delete', detail)
         return Response({'ok': True})

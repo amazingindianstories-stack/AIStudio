@@ -23,8 +23,11 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# Every flush between transaction tests gives each table new files, and PostgreSQL removes the old ones only at a
+# checkpoint. A tmpfs has a fixed number of inodes (about 510,000 in a 4 GB Docker VM), which the full suite would
+# exhaust before the default 5-minute checkpoint, so checkpoint every 30 seconds.
 docker run -d --name "$NAME" -p 127.0.0.1::5432 --tmpfs /var/lib/postgresql:rw \
-  -e POSTGRES_PASSWORD=disposable -e POSTGRES_DB=veevee_django_migration postgres:18.6 >/dev/null
+  -e POSTGRES_PASSWORD=disposable -e POSTGRES_DB=veevee_django_migration postgres:18.6 -c checkpoint_timeout=30s >/dev/null
 # TCP only opens once the entrypoint's initialisation server has been replaced.
 until docker exec "$NAME" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do sleep 1; done
 PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')

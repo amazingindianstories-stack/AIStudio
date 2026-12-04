@@ -33,7 +33,8 @@ leases and startup catch-up. External GPU depth workers use the fenced depth HTT
 
 Each Green production policy lives in its owning app, behind the same flags, read at call time:
 lease namespaces in `apps/common/leases.py`, naming namespaces in `apps/library/services/naming.py`,
-read-only pricing in `apps/admin_dashboard/queries.py`, export admission in `apps/exports/admission.py`,
+read-only pricing in `apps/admin_dashboard/queries.py`, ByteDance provider cost and user price in
+`apps/generation/provider_cost.py` and `cost_basis.py` (`docs/architecture/pricing.md`), export admission in `apps/exports/admission.py`,
 the paid guard in `apps/generation/services/paid_guard.py`, and the portrait lifecycle in
 `apps/assets/portrait_lifecycle.py` (with `portrait_registration.py` and `portrait_remote_delete.py`).
 Nothing patches another module at startup.
@@ -59,6 +60,9 @@ need Docker, Node 22+, ffmpeg and libvips. CI (`.github/workflows/ci.yml`) mirro
   native bytes and container/MIME/filename through individual and ZIP downloads.
 - Session cookies remain DB-validated, versioned, renewed and revocable. Keep
   endpoint-specific machine token and signed media/export grant boundaries.
+- ByteDance list prices live only in the dated `provider_rates` table; a price change is a new row, never an edit.
+  Record a zero cost only when the provider certainly did not bill; otherwise keep the estimate as
+  `billing_unconfirmed`. The user price is derived from the cost by the database trigger.
 - Gemini spend admission is separate from concurrency. Its configured budget is
   in the application's estimator cents; do not reinterpret it as provider USD.
   Empty-window forward progress and per-user fairness must survive changes.

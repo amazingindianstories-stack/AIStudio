@@ -1,13 +1,47 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { costBasisForGeneration } from "./cost-basis.js";
+import { costBasisForGeneration, costLabel } from "./cost-basis.js";
 
-test("an explicitly reconciled row remains reconciled", () => {
-  assert.equal(costBasisForGeneration({ costBasis: "reconciled" }), "reconciled");
+test("every backend cost basis is kept as sent", () => {
+  for (const costBasis of [
+    "estimated",
+    "reconciled",
+    "billed_failed",
+    "not_billed",
+    "billing_unconfirmed",
+    "cancelled_before_submission",
+    "cancelled_billing_unconfirmed",
+  ]) {
+    assert.equal(costBasisForGeneration({ costBasis }), costBasis);
+  }
 });
 
 test("missing, unknown, and legacy values conservatively remain estimates", () => {
-  for (const costBasis of [undefined, null, "", "actual", "unknown"]) {
+  for (const costBasis of [undefined, null, "", "actual", "unknown", "toString", "__proto__"]) {
     assert.equal(costBasisForGeneration({ costBasis }), "estimated");
   }
+});
+
+test("a job the provider certainly did not bill reads $0.00 · not billed", () => {
+  for (const costBasis of ["not_billed", "cancelled_before_submission"]) {
+    assert.equal(costLabel({ costBasis, costCents: 0, priceCents: 0 }).text, "$0.00 · not billed");
+  }
+});
+
+test("a job the provider may have billed keeps its estimate, marked unconfirmed", () => {
+  assert.equal(costLabel({ costBasis: "billing_unconfirmed", costCents: 284, priceCents: 284 }).text, "≈$2.84 · unconfirmed");
+  assert.equal(costLabel({ costBasis: "cancelled_billing_unconfirmed", costCents: 99 }).text, "≈$0.99 · unconfirmed");
+});
+
+test("the user is shown the price; a row from before prices shows its cost", () => {
+  assert.equal(costLabel({ costBasis: "reconciled", costCents: 200, priceCents: 250 }).text, "$2.50");
+  assert.equal(costLabel({ costBasis: "billed_failed", costCents: 317, priceCents: null }).text, "$3.17");
+  assert.equal(costLabel({ costBasis: "estimated", costCents: 12 }).text, "≈$0.12");
+  assert.equal(costLabel({}).text, "≈$0.00");
+});
+
+test("an admin view can label the provider cost instead of the price", () => {
+  const item = { costBasis: "billed_failed", costCents: 317, priceCents: 349 };
+  assert.equal(costLabel(item, item.costCents).text, "$3.17");
+  assert.equal(costLabel({ costBasis: "not_billed", costCents: 0 }, 0).text, "$0.00 · not billed");
 });

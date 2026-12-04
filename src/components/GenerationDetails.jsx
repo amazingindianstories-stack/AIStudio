@@ -2,8 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { DEPTH_ENCODER_LABELS } from "@/lib/config";
-import { formatCost } from "@/lib/format-cost";
-import { costBasisForGeneration } from "@/lib/cost-basis";
+import { costLabel } from "@/lib/cost-basis";
 import { formatElapsed, generationOutputSummary, generationTiming } from "@/lib/generation-details";
 
 /** Creator's avatar circle: their picture, else their initial on their colour. */
@@ -31,7 +30,7 @@ const STATUS_LABELS = { queued: "Queued", running: "Creating", failed: "Failed",
 
 /** Who made a generation, with what, at what size, for what cost and when. */
 export function GenerationDetails({ item, creator }) {
-  const costBasis = costBasisForGeneration(item);
+  const cost = costLabel(item);
   const timing = generationTiming(item);
   const output = generationOutputSummary(item, DEPTH_ENCODER_LABELS);
   const took = formatElapsed(timing.totalMs);
@@ -66,15 +65,8 @@ export function GenerationDetails({ item, creator }) {
           </Row>
         )}
         <Row label="Cost" name="cost">
-          <span
-            title={
-              costBasis === "reconciled"
-                ? "Reconciled from provider-reported usage"
-                : "Estimated from the configured pricing table"
-            }
-          >
-            {costBasis === "estimated" ? "≈" : ""}
-            {formatCost(item.costCents ?? 0)}
+          <span className="truncate" data-cost-basis={cost.basis} title={cost.title}>
+            {cost.text}
           </span>
         </Row>
         {timing.createdAt != null && (

@@ -6,11 +6,15 @@ from .status import status_view
 from .runtime_audit import runtime_audit
 from .content_log import content_log
 from .ai_log import ai_log
+from .rates import provider_rates, price_policies, provider_spend_view
 from .workspace import workspace_view, workspace_admin
 
 urlpatterns = [
     path('api/admin/users',user_mutations),
     path('api/admin/pricing',pricing_mutation),
+    path('api/admin/provider-rates',provider_rates),
+    path('api/admin/price-policies',price_policies),
+    path('api/admin/provider-spend',provider_spend_view),
     path('api/admin/limits',global_limit_mutation),
     path('api/admin/user-limits',user_limit_mutation),
     path('api/admin/workspace',workspace_admin),

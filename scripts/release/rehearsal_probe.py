@@ -286,7 +286,7 @@ if isinstance(ready, dict) and ready.get('ref'):
 # end to end (queued, advanced to completed, one model-usage row, events read as a feed by cursor) and a second run that is stopped.
 from apps.admin_dashboard.models import AppSetting, UserLimit  # noqa: E402
 from apps.agents.limits import ENABLED as AGENTS_ENABLED, agents_enabled  # noqa: E402
-from apps.agents.models import ACTIVE_RUN_STATUSES, AgentLlmUsage, AgentRun, AgentRunEvent  # noqa: E402
+from apps.agents.models import ACTIVE_RUN_STATUSES, AgentLlmUsage, AgentRun  # noqa: E402
 from apps.common.leases import now_ms  # noqa: E402
 admin = User.objects.filter(role='admin', is_active=True).order_by('created_at').first()
 check('agent: a rehearsal admin account exists in the copy', admin is not None)
@@ -462,7 +462,8 @@ if os.environ.get('REHEARSAL_MCP', '1') == '1':
 # so each migration grants the runtime roles itself. Read as the copy's owner; the API role's own use is shown by the checks above.
 import psycopg  # noqa: E402
 NEW_TABLES = ('canvas_board_captions', 'canvas_board_format_payloads', 'agent_grants', 'agent_runs', 'agent_run_steps', 'agent_run_events',
-              'agent_inbox', 'agent_chat_assets', 'agent_llm_usage')
+              'agent_inbox', 'agent_chat_assets', 'agent_llm_usage', 'provider_rates', 'price_policies', 'deleted_generation_costs',
+              'generation_cost_adjustments')
 with psycopg.connect(os.environ['REHEARSAL_OBSERVER_URL']) as observer:
     roles = {name for (name,) in observer.execute('SELECT rolname FROM pg_roles')}
     for role in ('goal4_green_preview_api', 'goal4_green_preview_worker'):

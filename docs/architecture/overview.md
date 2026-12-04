@@ -63,7 +63,7 @@ recorded in `operations/status.md`. Releases follow `operations/release-runbook.
 | `exports` | ZIP manifests and the export worker |
 | `workers` | Depth protocol, depth enqueue, scheduler |
 | `media` | Storage, uploads, signed grants, downloads, audio transcription |
-| `admin_dashboard` | Admin views, pricing, settings, limits, status checks, provider error log (`/api/admin/errors`) |
+| `admin_dashboard` | Admin views, pricing (ByteDance provider rates and margins: `pricing.md`), settings, limits, status checks, provider error log (`/api/admin/errors`) |
 | `mcp_auth` | Agent (MCP) access: hashed tokens, OAuth 2.1 server, per-user opt-in, spend and rate controls (`agent-access.md`) |
 | `mcp` | The MCP server: tools, resources, prompts, quotes and holds over the shared services (`mcp-server.md`) |
 | `common` | Middleware, leases, responses, health, activity log, tiered rate-limit policy (`ratelimit.py`), client address for rate limits (`client_address.py`: only an address the gateway vouched for with an HMAC proof counts; `X-Forwarded-For` and `X-Real-IP` are ignored, see status.md) |

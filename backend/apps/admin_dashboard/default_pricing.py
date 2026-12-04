@@ -1,27 +1,5 @@
 """Frozen Node-parity pricing defaults, packaged with the Python backend."""
-DEFAULT_PRICING = [{'model': 'OmniHuman 2.0', 'unitCostCents': 0, 'unit': 'per_second',
- 'notes': 'UNPRICED - configure the account rate before enabling. Zero is unknown, not free. Billed by audio length; no resolution multiplier.'},
- {'model': 'Seedream 5.0 Pro',
-  'unitCostCents': 4500,
-  'unit': 'per_1000_images',
-  'notes': 'Estimated published rate: outputs up to 2.61 megapixels; not invoice reconciled.'},
- {'model': 'Seedream 5.0 Pro · large',
-  'unitCostCents': 9000,
-  'unit': 'per_1000_images',
-  'notes': 'Estimated published rate: outputs above 2.61 megapixels.'},
- {'model': 'Seedream 5.0 Pro · extra reference',
-  'unitCostCents': 300,
-  'unit': 'per_1000_images',
-  'notes': 'Estimated surcharge for each reference after the first.'},
- {'model': 'Seedream 5.5',
-  'unitCostCents': 2000,
-  'unit': 'per_1000_images',
-  'notes': 'BytePlus ModelArk published rate (2026-11-14): $0.02 per output image up to 2.61 megapixels; not invoice reconciled.'},
- {'model': 'Seedream 5.5 · input image',
-  'unitCostCents': 800,
-  'unit': 'per_1000_images',
-  'notes': 'BytePlus ModelArk published rate (2026-11-14): $0.008 per input image; applies to every reference.'},
- {'model': 'Nano Banana 2',
+DEFAULT_PRICING = [{'model': 'Nano Banana 2',
   'unitCostCents': 5,
   'unit': 'per_image',
   'notes': 'Gemini 3.1 Flash Image (direct API); base = 1K, scaled by resolution factor'},
@@ -35,45 +13,6 @@ DEFAULT_PRICING = [{'model': 'OmniHuman 2.0', 'unitCostCents': 0, 'unit': 'per_s
   'notes': 'Gemini Nano Banana 2.1; base = 1K, scaled by resolution factor. Published image output (2026-10): '
            '$0.0336 1K, $0.0504 2K, $0.113 4K per image, rounded up to whole cents; thinking and input tokens '
            'not included'},
- {'model': 'Seedance 2.0',
-  'unitCostCents': 8,
-  'unit': 'per_second',
-  'notes': 'BytePlus Seedance standard — base rate at 720p; 480p/1080p scale by '
-           'VIDEO_RESOLUTION_FACTOR'},
- {'model': 'Seedance 2.0 Mini',
-  'unitCostCents': 3,
-  'unit': 'per_second',
-  'notes': 'BytePlus Seedance fast/mini — base rate at 720p; 480p scales by VIDEO_RESOLUTION_FACTOR'},
- {'model': 'Seedance 2.0 · audio',
-  'unitCostCents': 2,
-  'unit': 'per_second',
-  'notes': 'PLACEHOLDER — audio surcharge added on top of Seedance 2.0; not yet verified against an '
-           'invoice'},
- {'model': 'Seedance 2.0 Mini · audio',
-  'unitCostCents': 1,
-  'unit': 'per_second',
-  'notes': 'PLACEHOLDER — audio surcharge added on top of Seedance 2.0 Mini; not yet verified against '
-           'an invoice'},
- {'model': 'Seedance 2.5',
-  'unitCostCents': 8,
-  'unit': 'per_second',
-  'notes': "PLACEHOLDER enqueue-time estimate only, same rough shape as Seedance 2.0's rate — "
-           'overwritten by the exact token-based cost (see the per-token rows below) the moment the '
-           'task succeeds.'},
- {'model': 'Seedance 2.5 · 4k per-token', 'unitCostCents': 470, 'unit': 'per_million_tokens',
-  'notes': 'BytePlus ModelArk 2026-11-28: 4K without video input, $4.70 per million tokens.'},
- {'model': 'Seedance 2.5 · 4k per-token (video input)', 'unitCostCents': 290, 'unit': 'per_million_tokens',
-  'notes': 'BytePlus ModelArk 2026-11-28: 4K with video input, $2.90 per million tokens. Minimum floors unverified.'},
- {'model': 'Seedance 2.5 · per-token',
-  'unitCostCents': 1070,
-  'unit': 'per_million_tokens',
-  'notes': 'Official BytePlus rate, no video input (text-to-video / image-to-video / reference-to-video '
-           'with no attached clip): $10.70 per 1M tokens.'},
- {'model': 'Seedance 2.5 · per-token (video input)',
-  'unitCostCents': 640,
-  'unit': 'per_million_tokens',
-  'notes': 'Official BytePlus rate when a reference clip is attached (video-to-video, Edit, Extend): '
-           '$6.40 per 1M tokens, cheaper than the no-video-input rate.'},
  {'model': 'Kling Image 3.0',
   'unitCostCents': 3,
   'unit': 'per_image',
@@ -261,3 +200,22 @@ DEFAULT_PRICING = [{'model': 'OmniHuman 2.0', 'unitCostCents': 0, 'unit': 'per_s
   'unitCostCents': 1400,
   'unit': 'per_1000_requests',
   'notes': 'Google Search grounding fee for one search run by a Sidekick or Flow step request (sidekick-web, flowstep-web), added to the token cost at the same 1 USD = 100 cents conversion as the Board AI text rows. Gemini API list price: 14 USD per 1,000 search queries for Gemini 3 models (https://ai.google.dev/gemini-api/docs/pricing). The quote and the debit include one fee; an answer that ran no search is charged without it, and further searches are absorbed'}]
+
+# Former pricing rows of the ByteDance models (BytePlus ModelArk Seedance and Seedream, BytePlus OmniHuman). Their cost
+# comes from the dated provider rate table (admin_dashboard.ProviderRate, apps.generation.provider_cost); rows still
+# stored under these names are shown as superseded and can no longer be edited.
+SUPERSEDED = frozenset({'OmniHuman 2.0',
+                        'Seedream 5.0 Pro',
+                        'Seedream 5.0 Pro · large',
+                        'Seedream 5.0 Pro · extra reference',
+                        'Seedream 5.5',
+                        'Seedream 5.5 · input image',
+                        'Seedance 2.0',
+                        'Seedance 2.0 Mini',
+                        'Seedance 2.0 · audio',
+                        'Seedance 2.0 Mini · audio',
+                        'Seedance 2.5',
+                        'Seedance 2.5 · 4k per-token',
+                        'Seedance 2.5 · 4k per-token (video input)',
+                        'Seedance 2.5 · per-token',
+                        'Seedance 2.5 · per-token (video input)'})

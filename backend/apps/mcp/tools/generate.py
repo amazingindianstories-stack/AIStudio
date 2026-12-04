@@ -4,9 +4,10 @@ Arguments name models by catalogue id and references by library generation id or
 (``upload_reference``); OmniHuman takes one image and one audio that way. Omitted inputs take the catalogue's
 defaults (``catalog.defaults``) before pricing, so a quote binds to what will actually run and an explicit default
 quotes the same as an omitted one. The request then goes through the same shared submission service as the web.
-Seedance 2.5 is quoted at the higher of the web estimate and its current token estimate (``controls.booked_cents``).
+The quote is the user price of the web estimate (``apps.generation.cost_basis``).
 """
 from apps.generation.model_registry import model_definition
+from apps.generation.provider_cost import reconciles_from_tokens
 from apps.generation.models import Generation
 from apps.generation.services import submission
 from apps.library.models import Folder
@@ -204,7 +205,7 @@ def summary(kind, model, values):
     if count:
         parts.append(f"{count} reference{'s' if count != 1 else ''}")
     text = ', '.join(parts)
-    return f'{text} (estimate; the final cost is reconciled from provider tokens)' if model['name'] == controls.SEEDANCE_25 else text
+    return f'{text} (estimate; the final cost is reconciled from provider tokens)' if reconciles_from_tokens(model['name']) else text
 
 
 def prepare(kind):
@@ -219,8 +220,7 @@ def prepare(kind):
             if values.get(name):
                 urls = reference_urls(principal.user, [values[name]] if single else values[name], wanted, name)
                 body[field] = urls[0] if single else urls
-        cost = submission.quote_generation(principal.user, kind, body)['costCents']
-        cost = controls.booked_cents(body['model'], cost, body.get('duration'), body.get('resolution'), body.get('referenceVideos'))
+        cost = submission.quote_generation(principal.user, kind, body)['priceCents']
         return paid.Priced(canonical=values, body=body, cost_cents=cost, summary=summary(kind, model, values),
                            submit=lambda user, request, **options: submission.submit_generation(user, kind, request, **options))
     return run

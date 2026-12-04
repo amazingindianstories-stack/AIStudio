@@ -1,6 +1,7 @@
 """Stored generation cost estimates and provider-reported reconciliation."""
 import math
 from apps.common.javascript import number, truthy
+from apps.generation import provider_cost
 from apps.generation.model_registry import model_definition, capability
 from apps.generation.providers.openai_image import image_size
 from apps.generation.providers.seedream import seedream_size
@@ -11,54 +12,20 @@ def read_pricing():
     return price_rows()
 
 
-def compute_cost(input, pricing):
+def compute_cost(input, pricing, at=None):
+    """The enqueue estimate in cents. ByteDance models price from the dated provider rate table at ``at`` (the job's
+    creation time; now for a quote); every other provider from the pricing rows."""
     definition = model_definition(input['model']) or {}
+    if provider_cost.priced(input['model']):
+        return bytedance_estimate(input, definition, at)
     rows = {row['model']: row for row in pricing}
-    if definition.get('provider') == 'seedream' and definition['id'] == 'seedream-5-5':
-        # Seedream 5.5: a flat $0.02 per output image plus $0.008 per input image, whatever the resolution (BytePlus
-        # model pricing, read 2026-11-14); both rates are per_1000_images rows an administrator can change.
-        def rate55(key, fallback):
-            row = rows.get(key, {'unit': 'per_1000_images', 'unitCostCents': fallback})
-            if row['unit'] != 'per_1000_images':
-                raise ValueError('Seedream pricing requires per_1000_images rates.')
-            return row['unitCostCents']
-        layers = (input.get('submissionInput') or {}).get('layers')
-        # Layer decomposition bills every returned image (base plus layers): the reserved maximum at admission, the
-        # actual count (outputImages) once the response is in.
-        outputs = input.get('outputImages') or (layers['maxImages'] if layers else 1)
-        amount = outputs * rate55('Seedream 5.5', 2000) + input.get('referenceCount', 0) * rate55('Seedream 5.5 · input image', 800)
-        return math.floor(amount / 1000 + .5)
-    if definition.get('provider') == 'seedream':
-        width, height = input.get('width'), input.get('height')
-        if not width or not height:
-            width, height = map(int, seedream_size(input.get('resolution', '2K'), input.get('aspectRatio', '1:1')).split('x'))
-        def rate(key):
-            defaults = {'Seedream 5.0 Pro': 4500, 'Seedream 5.0 Pro · large': 9000, 'Seedream 5.0 Pro · extra reference': 300}
-            row = rows.get(key, {'unit': 'per_1000_images', 'unitCostCents': defaults[key]})
-            if row['unit'] != 'per_1000_images':
-                raise ValueError('Seedream pricing requires per_1000_images rates.')
-            return row['unitCostCents']
-        amount = rate('Seedream 5.0 Pro · large' if width * height > 2610000 else 'Seedream 5.0 Pro')
-        amount += max(0, input.get('referenceCount', 0) - 1) * rate('Seedream 5.0 Pro · extra reference')
-        return math.floor(amount / 1000 + .5)
-    if definition.get('id') == 'seedance-25' and input.get('resolution') == '4k':
-        from apps.generation.seedance_specs import estimate_4k
-        ratio = None if input.get('draftTaskId') or input.get('firstFrame') or input.get('videoTaskMode') in ('edit', 'extend') else input.get('aspectRatio')
-        return estimate_4k(input.get('duration'), bool(input.get('referenceVideos')), ratio,
-                           seedance_4k_rates(pricing))
     row = rows.get(definition.get('pricingKey', input['model']))
-    if definition.get('provider') == 'omnihuman' and (not row or row['unit'] != 'per_second' or row['unitCostCents'] <= 0):
-        raise ValueError('OmniHuman pricing is not configured. Ask an administrator to set the account rate before generating.')
     if not row:
         return 0
     if row['unit'] == 'per_second':
         duration = input.get('duration') or 0
         factors = capability(input['model'], 'resolutionPriceFactors', None) or {'480p': .44, '720p': 1, '1080p': 2.46}
         cents = row['unitCostCents'] * duration * factors.get(input.get('resolution'), 1)
-        if truthy(input.get('generateAudio')):
-            audio = rows.get(definition.get('audioPricingKey', input['model'] + ' · audio'))
-            if audio:
-                cents += audio['unitCostCents'] * duration
     else:
         if truthy(input.get('hasReferenceImage')):
             row = rows.get(definition.get('imageToImagePricingKey', input['model'] + ' · image-to-image'), row)
@@ -74,24 +41,37 @@ def compute_cost(input, pricing):
     return math.floor(cents + .5)
 
 
-def seedance_4k_rates(pricing):
-    """Seedance 2.5 4K cents per million tokens (output, with video input): the configured rows, else the published rates."""
-    from apps.generation.seedance_specs import RATE_4K, VIDEO_RATE_4K
-    rows = {row['model']: row['unitCostCents'] for row in pricing}
-    return rows.get('Seedance 2.5 · 4k per-token', RATE_4K), rows.get('Seedance 2.5 · 4k per-token (video input)', VIDEO_RATE_4K)
+def bytedance_estimate(input, definition, at):
+    model = input['model']
+    if definition['provider'] == 'seedream':
+        width, height = input.get('width'), input.get('height')
+        if not width or not height:
+            width, height = map(int, seedream_size(input.get('resolution', '2K'), input.get('aspectRatio', '1:1')).split('x'))
+        layers = (input.get('submissionInput') or {}).get('layers')
+        # Layer decomposition bills every returned image (base plus layers): the reserved maximum, each held at the
+        # requested size's tier (a layer is never larger than its base image).
+        outputs = input.get('outputImages') or (layers['maxImages'] if layers else 1)
+        return provider_cost.seedream_cost(model, sizes=[(width, height)] * outputs, inputs=input.get('referenceCount', 0), at=at)
+    if definition['provider'] == 'omnihuman':
+        return provider_cost.omnihuman_estimate(model, duration=input.get('duration'), at=at)
+    # Frames, Edit, Extend and a draft's final take the input's ratio, which the estimate does not know.
+    adaptive = input.get('draftTaskId') or input.get('firstFrame') or input.get('videoTaskMode') in ('edit', 'extend')
+    return provider_cost.seedance_estimate(model, resolution=input.get('resolution'), duration=input.get('duration'),
+                                           ratio=None if adaptive else input.get('aspectRatio'),
+                                           video_input=bool(input.get('referenceVideos')), at=at)
 
 
-def seedance_token_cost(model, total_tokens, had_video_input, pricing, resolution=None):
-    if type(total_tokens) not in (int, float) or not math.isfinite(total_tokens) or total_tokens < 0:
-        return None
-    definition = model_definition(model) or {}
-    if definition.get('id') == 'seedance-25' and resolution == '4k':
-        rate = seedance_4k_rates(pricing)[1 if had_video_input else 0]
-        return math.floor(rate * total_tokens / 1000000 + .5)
-    key = definition.get('videoInputTokenPricingKey' if had_video_input else 'tokenPricingKey',
-        model + (' · per-token (video input)' if had_video_input else ' · per-token'))
-    row = next((row for row in pricing if row['model'] == key), None)
-    return math.floor(row['unitCostCents'] * total_tokens / 1000000 + .5) if row else None
+def seedance_token_cost(item, tokens, at=None):
+    """Cents ModelArk bills a Seedance row for its tasks' reported tokens, or None when a count is unusable. A draft's
+    final is billed at the video-input rate when its draft had a reference clip (the final copies the draft's clips)."""
+    return provider_cost.seedance_cost(item.model, resolution=item.resolution, tokens=tokens,
+                                       video_input=bool(item.reference_videos),
+                                       at=at if at is not None else job_time(item))
+
+
+def job_time(item):
+    """The moment a job's rates are read at: when it was sent to the provider, else when it was created."""
+    return item.submitted_at or item.created_at
 
 
 # OpenAI bills GPT Image 2.5/2.6 per token class (developers.openai.com/api/docs/pricing, read 2026-11-12). Text output is

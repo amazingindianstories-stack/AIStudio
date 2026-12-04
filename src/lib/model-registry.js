@@ -204,7 +204,6 @@ export const MODEL_REGISTRY = [
     badge: "DIRECT",
     hint: "BytePlus ModelArk direct — up to 9 reference images; its content filter rejects photorealistic faces",
     pricingKey: "Seedance 2.0",
-    audioPricingKey: "Seedance 2.0 · audio",
     capabilities: {
       aspectRatios: VIDEO_ASPECTS,
       resolutions: ["480p", "720p", "1080p"],
@@ -228,11 +227,9 @@ export const MODEL_REGISTRY = [
     name: "Seedance 2.0 Mini",
     kind: "video",
     provider: "byteplus",
-    providerModelId: "dreamina-seedance-2-0-fast-260128",
-    providerModelEnv: "SEEDANCE_MODEL_FAST",
+    providerModelId: "dreamina-seedance-2-0-mini-260615",
     offered: false,
     pricingKey: "Seedance 2.0 Mini",
-    audioPricingKey: "Seedance 2.0 Mini · audio",
     capabilities: {
       aspectRatios: VIDEO_ASPECTS,
       resolutions: ["480p", "720p"],
@@ -261,9 +258,6 @@ export const MODEL_REGISTRY = [
     badge: "NEW",
     hint: "BytePlus ModelArk direct - 480p/720p/1080p/4K, up to 30s; can edit or extend an attached clip",
     pricingKey: "Seedance 2.5",
-    tokenPricingKey: "Seedance 2.5 · per-token",
-    videoInputTokenPricingKey: "Seedance 2.5 · per-token (video input)",
-    usageCost: "seedance-token",
     capabilities: {
       aspectRatios: VIDEO_ASPECTS,
       resolutions: ["480p", "720p", "1080p", "4k"],

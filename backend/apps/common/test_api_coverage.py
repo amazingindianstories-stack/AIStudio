@@ -18,7 +18,10 @@ EXPECTED = {'/api/admin/activity': ['GET'],
  '/api/admin/limits': ['POST'],
  '/api/admin/logs': ['GET'],
  '/api/admin/migrate-schema': ['POST'],
+ '/api/admin/price-policies': ['POST'],
  '/api/admin/pricing': ['POST'],
+ '/api/admin/provider-rates': ['POST', 'DELETE'],
+ '/api/admin/provider-spend': ['GET'],
  '/api/admin/set-token': ['POST'],
  '/api/admin/status': ['GET'],
  '/api/admin/user-limits': ['POST'],
@@ -255,9 +258,9 @@ class CompleteApiCoverageTests(SimpleTestCase):
     def test_all_139_explicit_methods_resolve_to_the_declared_python_handlers(self):
         # 90 migrated methods, the media resolver, the managed-portrait routes, the admin provider error log, agent access,
         # board roles, board sync, board AI jobs, board history, synced copies, board work tables, board media, the board
-        # integration slices, Agents tab voice notes and agent runs.
-        self.assertEqual(len(EXPECTED),166)
-        self.assertEqual(sum(map(len,EXPECTED.values())),229)
+        # integration slices, Agents tab voice notes, agent runs and the provider rate, price margin and spend routes.
+        self.assertEqual(len(EXPECTED),169)
+        self.assertEqual(sum(map(len,EXPECTED.values())),233)
         resolved_routes=set()
         for path,methods in EXPECTED.items():
             with self.subTest(path=path):
@@ -290,7 +293,10 @@ NEGATIVE_STATUS = {
  '/api/admin/limits': {'POST':401},
  '/api/admin/logs': {'GET':401},
  '/api/admin/migrate-schema': {'POST':401},
+ '/api/admin/price-policies': {'POST':401},
  '/api/admin/pricing': {'POST':401},
+ '/api/admin/provider-rates': {'POST':401,'DELETE':401},
+ '/api/admin/provider-spend': {'GET':401},
  '/api/admin/set-token': {'POST':403},
  '/api/admin/status': {'GET':401},
  '/api/admin/user-limits': {'POST':401},
@@ -391,7 +397,7 @@ class CompleteApiNegativeBoundaryTests(TransactionTestCase):
         payload,signature=self.valid.split('.')
         self.forged=payload+'.'+('A' if signature[0]!='A' else 'B')+signature[1:]
         self.tables=sorted({model._meta.db_table for model in apps.get_models() if model._meta.managed})
-        self.assertEqual(len(self.tables),80)
+        self.assertEqual(len(self.tables),84)
         self.assertEqual({path:set(methods) for path,methods in EXPECTED.items()},
             {path:set(methods) for path,methods in NEGATIVE_STATUS.items()})
 
@@ -458,7 +464,7 @@ class CompleteApiNegativeBoundaryTests(TransactionTestCase):
                             if path=='/api/auth/me' and method=='GET': self.assertEqual(response.json(),{'user':None})
                             if path=='/api/auth/logout': self.assertEqual(response.json(),{'ok':True})
                             seen.add((mode,path,method))
-            self.assertEqual(len(seen),3*229)
+            self.assertEqual(len(seen),3*233)
             self.assert_no_effects(before)
 
     def test_every_unsafe_method_rejects_hostile_origin_even_with_valid_credentials(self):

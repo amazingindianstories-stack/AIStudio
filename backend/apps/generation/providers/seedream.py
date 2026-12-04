@@ -166,6 +166,9 @@ def _generate_image(input, *, transport=None, env=None, signal=None, fetcher=Non
                             provider_response=provider_errors.capture('seedream', phase='create', status=response.status,
                                                                       body=response.text, headers=response.headers))
     data = (result or {}).get('data') or []
+    if callable(input.get('onUsage')):
+        # Reported before anything else can fail: from here the call is billed for what it generated.
+        input['onUsage'](response_usage(result, payload))
     if payload.get('layer_decomposition'):
         return _download_layers(data, response, signal, fetcher)
     url = data[0].get('url') if len(data) == 1 and isinstance(data[0], dict) else None
@@ -188,6 +191,20 @@ def _generate_image(input, *, transport=None, env=None, signal=None, fetcher=Non
     if signal:
         signal.check()
     return content[0] if isinstance(content, tuple) else content
+
+
+def response_usage(result, payload):
+    """What ModelArk bills one images call for (apps.generation.provider_cost.seedream_usage_cost): the generated image
+    count it reports (usage.generated_images), each returned image's size, the size requested and the inputs sent."""
+    usage = (result or {}).get('usage')
+    generated = usage.get('generated_images') if isinstance(usage, dict) else None
+    data = (result or {}).get('data')
+    items = [item for item in data if isinstance(item, dict) and item.get('url')] if isinstance(data, list) else []
+    images = payload.get('image')
+    return {'generatedImages': generated if type(generated) is int else None,
+            'sizes': [item.get('size') if isinstance(item.get('size'), str) else None for item in items],
+            'requestedSize': payload.get('size'),
+            'inputs': len(images) if isinstance(images, list) else 1 if images else 0}
 
 
 def _download_layers(data, response, signal, fetcher):
