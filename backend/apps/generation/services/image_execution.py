@@ -1,5 +1,7 @@
 """Provider image execution; the caller owns task receipts and fenced DB writes."""
 import base64
+import json
+import logging
 import math
 import os
 import random
@@ -26,6 +28,8 @@ from .seedream_references import prepare_seedream_references
 TASK_WAIT_MS = 10 * 60 * 1000
 TASK_GIVE_UP_MS = 2 * 60 * 60 * 1000
 TASK_MAX_DEFERRALS = 12
+# One line per finished Gemini image job, so production shows what each response delivered (see LOGGING).
+gemini_logger = logging.getLogger('veevee.generation.gemini')
 TASK_ABANDONED = ('The provider did not finish this image within 2 hours, so it was stopped. It may still finish '
                   'there; nothing was resubmitted.')
 
@@ -284,6 +288,7 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
         size = '4K' if resolution == '4K' else '2K' if resolution in ('2K', '1080p') else '1K'
         payload = {'assembled': assembled, 'aspectRatio': ratio, 'imageSize': size, 'modelDisplay': model, 'seed': seed}
         count = bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1
+        responses = []
         if count > 1:
             with deps.temporary_directory(prefix='veevee-best-of-') as directory:
                 candidates, errors = [], []
@@ -291,6 +296,7 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                     signal.check()
                     try:
                         result = deps.gemini_generate({**payload, 'seed': seed + index if seed is not None else None}, signal=signal, env=env)
+                        responses.append(result.get('responseBytes'))
                         signal.check()
                         path = Path(directory) / f'candidate-{index}.bin'
                         path.write_bytes(base64.b64decode(result['base64'], validate=True))
@@ -316,12 +322,16 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                 encoded = base64.b64encode(path.read_bytes()).decode()
         else:
             result = deps.gemini_generate(payload, signal=signal, env=env)
+            responses.append(result.get('responseBytes'))
             encoded, mime = result['base64'], result['mimeType']
         if env.get('POST_CRISPEN') == '1':
             signal.check()
             sharpened = deps.crispen(mime, encoded)
             encoded, mime = sharpened['data'], sharpened['mimeType']
         saved = save(base64.b64decode(encoded, validate=True), 'jpg' if 'jpeg' in mime else 'png')
+        gemini_logger.info(json.dumps({'event': 'gemini_image_finished', 'version': 1, 'generationId': identifier, 'model': model,
+            'imageSize': size, 'aspectRatio': ratio, 'responseBytes': responses, 'width': saved.get('width'),
+            'height': saved.get('height')}))
     signal.check()
     return {'status': 'succeeded', 'url': saved['url'], 'aspect_ratio': saved['aspectRatio'],
             'cost_cents': cost, 'cost_basis': basis, 'seed': seed, 'judge_score': judge_score, 'updated_at': deps.now(),

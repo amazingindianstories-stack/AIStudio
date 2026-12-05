@@ -78,6 +78,27 @@ class ImageExecutionTests(TestCase):
         self.assertEqual(self.execute()['seed'], 42)
         self.assertEqual(self.deps.gemini_generate.call_args.args[0]['imageSize'], '2K')
 
+    def test_finished_gemini_job_logs_response_bytes_and_stored_dimensions(self):
+        import json
+        self.item.aspect_ratio = '4:3'
+        self.deps.gemini_generate.return_value = {**self.deps.gemini_generate.return_value, 'responseBytes': 17518539}
+        with self.assertLogs('veevee.generation.gemini', 'INFO') as logged:
+            self.execute()
+        self.assertEqual([json.loads(record.getMessage()) for record in logged.records],
+            [{'event': 'gemini_image_finished', 'version': 1, 'generationId': 'fixture', 'model': 'Nano Banana Pro',
+              'imageSize': '2K', 'aspectRatio': '4:3', 'responseBytes': [17518539], 'width': 400, 'height': 300}])
+        # Best-of lists every response it kept; a provider without the figure logs null for it.
+        self.face()
+        self.env['FACE_BEST_OF'] = '2'
+        self.item.resolution = '4K'
+        self.deps.gemini_generate.side_effect = [self.deps.gemini_generate.return_value,
+            {'mimeType': 'image/png', 'base64': base64.b64encode(png('blue', (800, 600))).decode()}]
+        self.deps.judge_identity = Mock(side_effect=[20, 81])
+        with self.assertLogs('veevee.generation.gemini', 'INFO') as logged:
+            self.execute()
+        line = json.loads(logged.records[0].getMessage())
+        self.assertEqual((line['imageSize'], line['responseBytes'], line['width'], line['height']), ('4K', [17518539, None], 800, 600))
+
     def test_bounded_bestof_and_defaults(self):
         self.assertEqual([bounded_best_of('20', size) for size in ('1K', '2K', '4K')], [4, 3, 2])
         self.assertEqual(bounded_best_of(None, '1K'), 2)
