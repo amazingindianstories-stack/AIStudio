@@ -177,12 +177,12 @@ Old code keeps working beside new code:
 - the trigger prices whatever it writes;
 - the old pricing rows are still there for it.
 
-Run the migrations, then deploy api, generation, scheduler, mcp and agent, then the frontend.
+Run the migrations, then deploy api, generation, scheduler, mcp and agent, then the frontend. The scheduler runs the
+resolver and must be able to reach ModelArk; it already holds the key for video polling.
 
 Migration `generation.0016` (credits) is additive too: one nullable column with no default, a check added `NOT VALID`
 (no scan), the audit table with its grants, and the trigger replaced in place. Old code never writes a credit, so the
 trigger prices its rows as before. It waits at most 5 s for its brief lock on `generations` and fails rather than queue
 writers behind a long transaction; run it again if it does. New code reads the column, so migrate first, then deploy
 api, generation, scheduler, mcp, agent and export; running old processes keep working, and the new launchers accept
-106 migration rows (`deploy/legacy_config.py`). The scheduler runs the
-resolver and must be able to reach ModelArk; it already holds the key for video polling.
+106 migration rows (`deploy/legacy_config.py`).
