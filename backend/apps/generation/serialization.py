@@ -39,6 +39,8 @@ def generation_item(row, filename=None):
     # costCents is the provider cost, priceCents what the user is charged (cost plus the model's margin at creation).
     result['costBasis'] = row.cost_basis if row.cost_basis in ALL else ESTIMATED
     result['priceCents'] = item_price(row)
+    if row.price_credit_cents:
+        result['priceCreditCents'] = row.price_credit_cents   # already taken off priceCents
     from .services.cancellation import can_cancel
     result['canCancel'] = can_cancel(row)
     result['cancellationState'] = row.cancellation_state

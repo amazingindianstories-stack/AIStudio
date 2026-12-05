@@ -28,13 +28,16 @@ export function costBasisForGeneration({ costBasis }) {
 }
 
 /**
- * A generation's amount as text and a tooltip: by default what the user is charged (its price; rows from before
- * prices read their cost). Admin views pass the provider cost instead.
+ * A generation's amount as text and a tooltip: by default what the user is charged (its price, less any credit already
+ * given back; rows from before prices read their cost). Admin views pass the provider cost instead.
  */
-export function costLabel(item, cents = item.priceCents ?? item.costCents ?? 0) {
+export function costLabel(item, cents) {
   const basis = costBasisForGeneration(item);
   const state = STATES[basis];
   if (state.free) return { basis, text: `${formatCost(0)} · not billed`, title: state.title };
-  const text = `${state.approximate ? "≈" : ""}${formatCost(cents)}${state.note ? ` · ${state.note}` : ""}`;
-  return { basis, text, title: state.title };
+  const credit = cents === undefined && item.priceCreditCents > 0 ? item.priceCreditCents : 0;
+  const amount = cents ?? item.priceCents ?? item.costCents ?? 0;
+  const note = [state.note, credit && "credited"].filter(Boolean).join(" · ");
+  const text = `${state.approximate ? "≈" : ""}${formatCost(amount)}${note ? ` · ${note}` : ""}`;
+  return { basis, text, title: credit ? `${state.title}. Includes a ${formatCost(credit)} credit` : state.title };
 }

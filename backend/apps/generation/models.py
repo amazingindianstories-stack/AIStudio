@@ -61,11 +61,14 @@ class Generation(models.Model):
     # Provider cost (what ModelArk and the other providers bill) and how sure it is (apps.generation.cost_basis).
     cost_cents = models.IntegerField(default=0, db_default=0)
     cost_basis = models.TextField(default="estimated", db_default='estimated')
-    # The user price: cost plus the model's margin (admin_dashboard.PricePolicy) as it stood when the row was created.
-    # The trigger generation_user_price derives both from cost_cents on every write, so no code path can set a price
-    # apart from its cost; rows from before the column read their price as their cost (apps.generation.cost_basis.price_of).
+    # The user price: cost plus the model's margin (admin_dashboard.PricePolicy) as it stood when the row was created,
+    # less any credit. The trigger generation_user_price derives both from cost_cents on every write, so no code path can
+    # set a price apart from its cost; rows from before the column read their price as their cost (cost_basis.price_of).
     price_cents = TriggerSetIntegerField(null=True)
     price_margin_bps = TriggerSetIntegerField(null=True)
+    # A credit given back to the user (manage.py credit_generation_prices, audited in generation_price_credits): the
+    # trigger subtracts it from the price, never below zero, and the cost stays what the provider billed. Null is none.
+    price_credit_cents = models.IntegerField(null=True)
     # Provider-reported usage behind a reconciled cost, e.g. {'tokens': [completion tokens per accepted task]} or
     # {'generatedImages': 3, 'sizes': ['2048x2048', ...]}; null while the cost is an estimate.
     provider_usage = models.JSONField(null=True)
@@ -205,3 +208,24 @@ class GenerationCostAdjustment(models.Model):
         db_table = 'generation_cost_adjustments'
         constraints = [models.UniqueConstraint(fields=['run_id', 'generation_id'], name='generation_cost_adjustments_run_uniq')]
         indexes = [PostgreSQLIndex(name='generation_cost_adjustments_gen_idx', fields=['generation_id'])]
+
+
+class GenerationPriceCredit(models.Model):
+    """One credit on one generation's user price (manage.py credit_generation_prices), with its reason and who gave it,
+    so every credit is auditable and revertible. A row is credited at most once per run."""
+    id = models.UUIDField(primary_key=True, db_default=RandomUUID())
+    run_id = models.UUIDField()
+    generation_id = models.UUIDField()
+    user_id = models.UUIDField(null=True)
+    credit_cents = models.IntegerField()
+    price_before_cents = models.IntegerField()
+    price_after_cents = models.IntegerField()
+    reason = models.TextField()
+    actor = models.TextField()
+    applied_at = models.BigIntegerField()
+    reverted_at = models.BigIntegerField(null=True)
+
+    class Meta:
+        db_table = 'generation_price_credits'
+        constraints = [models.UniqueConstraint(fields=['run_id', 'generation_id'], name='generation_price_credits_run_uniq')]
+        indexes = [PostgreSQLIndex(name='generation_price_credits_gen_idx', fields=['generation_id'])]

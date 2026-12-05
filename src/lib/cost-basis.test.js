@@ -45,3 +45,15 @@ test("an admin view can label the provider cost instead of the price", () => {
   assert.equal(costLabel(item, item.costCents).text, "$3.17");
   assert.equal(costLabel({ costBasis: "not_billed", costCents: 0 }, 0).text, "$0.00 · not billed");
 });
+
+test("a credited job shows its price after the credit, marked credited, and admin cost views ignore the credit", () => {
+  const item = { costBasis: "estimated", costCents: 6, priceCents: 4, priceCreditCents: 2 };
+  assert.deepEqual(costLabel(item), {
+    basis: "estimated",
+    text: "≈$0.04 · credited",
+    title: "Estimated from the provider's list prices. Includes a $0.02 credit",
+  });
+  assert.equal(costLabel(item, item.costCents).text, "≈$0.06");
+  assert.equal(costLabel({ ...item, costBasis: "billing_unconfirmed" }).text, "≈$0.04 · unconfirmed · credited");
+  assert.equal(costLabel({ ...item, priceCreditCents: null }).text, "≈$0.04");
+});
