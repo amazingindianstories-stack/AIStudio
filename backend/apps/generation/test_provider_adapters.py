@@ -121,7 +121,7 @@ class ProviderAdapterTests(SimpleTestCase):
         transport = ScriptedTransport(result(response))
         value = gemini.generate_image({'assembled': {'groups': [], 'instruction': 'literal'}, 'seed': 42},
             env={'GOOGLE_API_KEY': 'fixture'}, transport=transport)
-        self.assertEqual(value, {'base64': 'master', 'mimeType': 'image/png'})
+        self.assertEqual(value, {'base64': 'master', 'mimeType': 'image/png', 'responseBytes': len(json.dumps(response).encode())})
         self.assertNotIn('fixture', transport.calls[0][0][1])
         self.assertEqual(transport.calls[0][1]['body']['generationConfig']['seed'], 42)
         # A 200 without an image is billed: surface it, never re-submit automatically.
@@ -149,7 +149,7 @@ class ProviderAdapterTests(SimpleTestCase):
             transport = ScriptedTransport(result(response))
             value = gemini.generate_image({'assembled': assembled, 'aspectRatio': '16:9', 'imageSize': '4K', 'modelDisplay': display, 'seed': 7},
                 env={'GOOGLE_API_KEY': 'fixture'}, transport=transport)
-            self.assertEqual(value, {'base64': 'master', 'mimeType': 'image/png'})
+            self.assertEqual(value, {'base64': 'master', 'mimeType': 'image/png', 'responseBytes': len(json.dumps(response).encode())})
             (method, url), options = transport.calls[0]
             self.assertEqual(method, 'POST')
             self.assertEqual(options['headers'], {'Content-Type': 'application/json', 'x-goog-api-key': 'fixture'})
@@ -189,7 +189,7 @@ class ProviderAdapterTests(SimpleTestCase):
             with patch.object(gemini, 'HttpTransport', return_value=transport) as made, \
                     patch('apps.integrations.google_genai._access_token', return_value='minted') as minted:
                 value = gemini.generate_image({**request, 'modelDisplay': display}, env=vertex)
-            self.assertEqual(value, {'base64': 'master', 'mimeType': 'image/png'})
+            self.assertEqual(value, {'base64': 'master', 'mimeType': 'image/png', 'responseBytes': len(json.dumps(response).encode())})
             minted.assert_called_once_with('veevee-vertex@veevee-project.iam.gserviceaccount.com')
             self.assertEqual(made.call_args.kwargs['allowed_hosts'], ['aiplatform.googleapis.com'])
             (method, url), options = transport.calls[0]
@@ -240,6 +240,50 @@ class ProviderAdapterTests(SimpleTestCase):
             left.close()
         sender.join(5)
         self.assertEqual(base64.b64decode(value['base64']), master)
+
+    def test_gemini_keeps_the_answer_image_never_the_thought_draft(self):
+        # The reply shape Vertex AI returned live on 2026-12-05 (part keys and order; images shrunk to tiny synthetic PNGs):
+        # Pro 2K 21:9 sent a 1584x672 thought image, then the 3168x1344 answer carrying the thought signature.
+        def image(width, height):
+            buffer = io.BytesIO()
+            Image.new('RGB', (width, height), 'gray').save(buffer, format='PNG')
+            return base64.b64encode(buffer.getvalue()).decode()
+        draft, answer = image(16, 7), image(32, 14)
+        response = {'candidates': [{'content': {'role': 'model', 'parts': [
+            {'text': 'Planning the harbour scene', 'thought': True},
+            {'inlineData': {'mimeType': 'image/png', 'data': draft}, 'thought': True},
+            {'text': 'Refining the light', 'thought': True},
+            {'inlineData': {'mimeType': 'image/png', 'data': answer}, 'thoughtSignature': 'c2lnbmF0dXJl'}]}, 'finishReason': 'STOP'}],
+            'usageMetadata': {'candidatesTokenCount': 1120, 'thoughtsTokenCount': 328}, 'modelVersion': 'gemini-3-pro-image'}
+        request = {'assembled': {'groups': [], 'instruction': 'literal'}, 'aspectRatio': '21:9', 'imageSize': '2K'}
+        vertex = {'GOOGLE_GENAI_BACKEND': 'vertex', 'GCP_PROJECT_ID': 'veevee-project'}
+        for env in (vertex, {'GOOGLE_API_KEY': 'fixture'}):
+            for display in ('Nano Banana Pro', 'Nano Banana 2.1'):
+                transport = ScriptedTransport(result(response))
+                value = gemini.generate_image({**request, 'modelDisplay': display}, env=env, transport=transport)
+                self.assertEqual(value, {'base64': answer, 'mimeType': 'image/png', 'responseBytes': len(json.dumps(response).encode())})
+                with Image.open(io.BytesIO(base64.b64decode(value['base64']))) as kept:
+                    self.assertEqual(kept.size, (32, 14))
+                # The requested size and ratio reach both backends.
+                self.assertEqual(transport.calls[0][1]['body']['generationConfig']['imageConfig'], {'aspectRatio': '21:9', 'imageSize': '2K'})
+        parts = response['candidates'][0]['content']['parts']
+        # An explicit thought: false is an answer; of several answer images the last is the final one.
+        later = image(8, 8)
+        cases = ((parts + [{'inlineData': {'mimeType': 'image/jpeg', 'data': later}, 'thought': False}], later, 'image/jpeg'),
+                 ([parts[3], parts[1], {'inlineData': {'mimeType': 'image/png', 'data': later}}], later, 'image/png'),
+                 ([parts[1], parts[3], parts[0]], answer, 'image/png'))
+        for listed, data, mime in cases:
+            transport = ScriptedTransport(result({'candidates': [{'content': {'parts': listed}}]}))
+            value = gemini.generate_image(request, env={'GOOGLE_API_KEY': 'fixture'}, transport=transport)
+            self.assertEqual((value['base64'], value['mimeType']), (data, mime))
+        # Only thought images: the billed 200 has no image (never a draft at the paid size), and is not re-submitted.
+        transport = ScriptedTransport(result({'candidates': [{'content': {'parts': parts[:3]}, 'finishReason': 'STOP'}]}), result(response))
+        with self.assertRaisesRegex(ProviderError, r'Gemini returned no image \(STOP\)') as caught:
+            gemini.generate_image(request, env=vertex, transport=transport)
+        self.assertEqual(len(transport.calls), 1)
+        record = caught.exception.provider_response
+        self.assertEqual(json.loads(record['rawBody']), {'finishReason': 'STOP', 'thoughtImages': 1})
+        self.assertNotIn(draft[:40], json.dumps(record))
 
     def test_gemini_reference_limit_names_the_model_and_unconfigured_models_never_submit(self):
         image = {'mimeType': 'image/png', 'data': 'x'}

@@ -17,7 +17,9 @@ MAX_IMAGES = 14
 VERTEX_NO_SEED = frozenset({'gemini-nano-banana-2.1'})
 # The image comes back base64-inlined in the JSON, so a 4K photo passed the 32 MB transport default (production job
 # d97b30c3, 2026-12-05: response_too_large). Google lists 4K output at about 16 MP (ai.google.dev/gemini-api/docs/nanobanana,
-# read 2026-12-05); at 3584x4800 (17.2 MP) even an incompressible RGBA PNG is 69 MB, 92 MB as base64. 128 MB covers that.
+# read 2026-12-05); at 3584x4800 (17.2 MP) even an incompressible RGBA PNG is 69 MB, 92 MB as base64. The image is not
+# alone, though: a live Vertex 2.1 4K 3:4 response (2026-12-05) was 48.6 MB, of which 31.2 MB was the base64 answer image,
+# 14.9 MB its thoughtSignature and 2.5 MB a thought image (see final_image). 128 MB is 2.6 times that photo.
 MAX_RESPONSE_BYTES = 128 * 1024 * 1024
 
 
@@ -112,20 +114,36 @@ def generate_image(input, *, transport=None, env=None, signal=None):
         raise error
     result = response.json()
     candidate = (result.get('candidates') or [{}])[0]
-    parts = (candidate.get('content') or {}).get('parts') or []
-    image = next((part['inlineData'] for part in parts if (part.get('inlineData') or {}).get('data')), None)
+    image = final_image((candidate.get('content') or {}).get('parts') or [])
     if not image:
         # A 200 is billed; never re-submit it automatically.
         raise ProviderError(f"Gemini returned no image ({candidate.get('finishReason') or 'no candidates'}).",
                             provider_response=no_image_record(result, candidate))
-    return {'base64': image['data'], 'mimeType': image.get('mimeType') or 'image/png'}
+    return {'base64': image['data'], 'mimeType': image.get('mimeType') or 'image/png', 'responseBytes': len(response.body)}
+
+
+def final_image(parts):
+    """The answer image of a response: the last image part not marked ``thought``.
+
+    The Gemini 3 image models think before they answer, and Vertex AI returns the thinking: text and a low-resolution
+    draft image marked ``"thought": true``, then the answer image at the requested size (live 2026-12-05: Pro 2K 21:9 sent
+    a 1584x672 thought image, then 3168x1344; 2.1 4K 3:4 sent 896x1200, then 3584x4800). A thought image is never the
+    output, so a response holding only thought images has no image. One job asks for one image; if a response ever
+    holds several answer images, the last is the model's final one."""
+    images = [part['inlineData'] for part in parts if isinstance(part, dict) and not part.get('thought')
+              and isinstance(part.get('inlineData'), dict) and part['inlineData'].get('data')]
+    return images[-1] if images else None
 
 
 def no_image_record(result, candidate):
-    """Why a billed 200 carried no image: the prompt block reason or the candidate's finish reason, never its parts."""
+    """Why a billed 200 carried no image: the prompt block reason or the candidate's finish reason, and how many thought
+    images it held, never its parts."""
     feedback = result.get('promptFeedback') if isinstance(result.get('promptFeedback'), dict) else {}
+    parts = (candidate.get('content') or {}).get('parts') or []
+    thoughts = sum(1 for part in parts if isinstance(part, dict) and part.get('thought') and isinstance(part.get('inlineData'), dict))
     summary = {key: value for key, value in {'finishReason': candidate.get('finishReason'), 'finishMessage': candidate.get('finishMessage'),
-               'safetyRatings': candidate.get('safetyRatings'), 'promptFeedback': feedback or None}.items() if value}
+               'safetyRatings': candidate.get('safetyRatings'), 'promptFeedback': feedback or None,
+               'thoughtImages': thoughts}.items() if value}
     return provider_errors.capture('gemini', phase='create', status=200, body=json.dumps(summary),
                                    code=feedback.get('blockReason') or candidate.get('finishReason') or 'NO_CANDIDATES',
                                    message=candidate.get('finishMessage') or feedback.get('blockReasonMessage') or '',

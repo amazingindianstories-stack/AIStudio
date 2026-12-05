@@ -88,7 +88,8 @@ LOGGING = {
     'version': 1, 'disable_existing_loggers': False,
     'handlers': {'structured_console': {'class': 'logging.StreamHandler', 'stream': 'ext://sys.stdout'}},
     'loggers': {'veevee.requests': {'handlers': ['structured_console'], 'level': 'INFO', 'propagate': False},
-                'veevee.mcp': {'handlers': ['structured_console'], 'level': 'INFO', 'propagate': False}},
+                'veevee.mcp': {'handlers': ['structured_console'], 'level': 'INFO', 'propagate': False},
+                'veevee.generation.gemini': {'handlers': ['structured_console'], 'level': 'INFO', 'propagate': False}},
 }
 
 VEEVEE_BROWSER_ORIGINS = tuple(value.strip() for value in os.environ.get('DJANGO_BROWSER_ORIGINS','').split(',') if value.strip())

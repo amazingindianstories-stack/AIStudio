@@ -92,6 +92,9 @@ stack keeps its fake Gemini provider and does not pass them through.
   that times out stays an uncertain submission (`SUBMISSION_UNCERTAIN`) and is never retried. Admin cost totals count only
   succeeded jobs, so an uncertain job that Google billed is not in them (follow-up).
 - **Large media use Cloud Storage.** The Vertex handoff below replaces inline-size refusals; Vertex has no Files API.
+- **Nano Banana returns its thinking.** Vertex sends a low-resolution draft image marked `"thought": true` before
+  the answer image at the requested size; `gemini.final_image` keeps only the last non-thought image, and each
+  finished job logs one `gemini_image_finished` line (stored width and height) to `veevee.generation.gemini`.
 - **Nano Banana 2.1 sends no seed.** Vertex rejects `seed` (and `temperature`, `topP`, `topK`) for this model. The seed
   a job records is shown but not sent.
 - **The admin status row cannot read a model for free.** It mints an access token and reports "access token minted"
@@ -173,11 +176,11 @@ deletion of the inference copy after each call. Synthetic test success does not 
 ## Verification and rollback
 
 Offline tests cover the URLs, headers, host pins, model defaults, seed handling, refusals, impersonation and token
-caching. No live Vertex call has been made. After deploying with the switch on, use this owner-approved canary order:
+caching. After deploying with the switch on, use this owner-approved canary order:
 
 1. The admin status row shows "Vertex AI: access token minted".
-2. One Nano Banana Pro image.
-3. One Nano Banana 2.1 image.
+2. One Nano Banana Pro image at 2K or 4K; its stored size matches the requested tier.
+3. One Nano Banana 2.1 image, checked the same way.
 4. One board text job.
 5. One voice note.
 6. One Gemini Omni Flash 1.2 video, with `VEEVEE_GEMINI_OMNI=1`.
