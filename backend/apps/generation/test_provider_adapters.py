@@ -224,17 +224,20 @@ class ProviderAdapterTests(SimpleTestCase):
         def send():
             with right:
                 right.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
-        sender = threading.Thread(target=send)
+        sender = threading.Thread(target=send, daemon=True)
         sender.start()
         raw = http.client.HTTPResponse(left)
-        raw.begin()
-        left.close()
-        streamed = requests.Response()
-        streamed.status_code = 200
-        streamed.raw = urllib3.response.HTTPResponse(body=raw, preload_content=False)
-        with patch('requests.Session') as session:
-            session.return_value.__enter__.return_value.request.return_value = streamed
-            value = gemini.generate_image({**request, 'modelDisplay': 'Nano Banana 2.1'}, env={'GOOGLE_API_KEY': 'fixture'})
+        try:
+            raw.begin()
+            streamed = requests.Response()
+            streamed.status_code = 200
+            streamed.raw = urllib3.response.HTTPResponse(body=raw, preload_content=False)
+            with patch('requests.Session') as session:
+                session.return_value.__enter__.return_value.request.return_value = streamed
+                value = gemini.generate_image({**request, 'modelDisplay': 'Nano Banana 2.1'}, env={'GOOGLE_API_KEY': 'fixture'})
+        finally:
+            raw.close()
+            left.close()
         sender.join(5)
         self.assertEqual(base64.b64decode(value['base64']), master)
 
