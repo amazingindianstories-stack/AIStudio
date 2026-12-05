@@ -1,13 +1,18 @@
 from testsupport.frozen_oracle import run as oracle_run
 import base64
+import http.client
 import io
 import json
+import os
 from pathlib import Path
-import subprocess
+import socket
+import threading
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
 from PIL import Image
+import requests
+import urllib3
 
 from .providers import gemini, kling, magnific, omni
 from apps.integrations.transport import HttpResult, ProviderError
@@ -197,6 +202,41 @@ class ProviderAdapterTests(SimpleTestCase):
         with self.assertRaisesRegex(ProviderError, 'Vertex AI has no project'):
             gemini.generate_image(request, env={'GOOGLE_GENAI_BACKEND': 'vertex', 'GOOGLE_API_KEY': 'gemini-fixture'}, transport=transport)
         self.assertEqual(transport.calls, [])
+
+    def test_gemini_4k_image_responses_fit_the_transport_limit_on_both_backends(self):
+        # Production Nano Banana 2.1/Pro jobs (d97b30c3, 2026-12-05) failed response_too_large under the 32 MB transport default.
+        request = {'assembled': {'groups': [], 'instruction': 'literal'}, 'aspectRatio': '3:4', 'imageSize': '4K'}
+        response = {'candidates': [{'content': {'parts': [{'inlineData': {'data': 'master', 'mimeType': 'image/png'}}]}}]}
+        vertex = {'GOOGLE_GENAI_BACKEND': 'vertex', 'GCP_PROJECT_ID': 'veevee-project'}
+        for env in ({'GOOGLE_API_KEY': 'fixture'}, vertex):
+            for display in ('Nano Banana Pro', 'Nano Banana 2.1'):
+                with patch.object(gemini, 'HttpTransport', return_value=ScriptedTransport(result(response))) as made:
+                    gemini.generate_image({**request, 'modelDisplay': display}, env=env)
+                self.assertEqual(made.call_args.kwargs['max_response_bytes'], 128 * 1024 * 1024)
+        # The largest 4K output (3584x4800) as an incompressible RGBA PNG, base64-inlined, still fits.
+        self.assertGreater(gemini.MAX_RESPONSE_BYTES, (3584 * 4800 * 4 + 2) // 3 * 4 + 1024 * 1024)
+        # A 4K photo's response (about 45 MB, over the old default) streams through the real transport to an intact image.
+        master = os.urandom(34 * 1024 * 1024)
+        body = json.dumps({'candidates': [{'content': {'parts': [{'text': 'note'},
+            {'inlineData': {'mimeType': 'image/png', 'data': base64.b64encode(master).decode()}}]}}]}).encode()
+        self.assertGreater(len(body), 32 * 1024 * 1024)
+        left, right = socket.socketpair()
+        def send():
+            with right:
+                right.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
+        sender = threading.Thread(target=send)
+        sender.start()
+        raw = http.client.HTTPResponse(left)
+        raw.begin()
+        left.close()
+        streamed = requests.Response()
+        streamed.status_code = 200
+        streamed.raw = urllib3.response.HTTPResponse(body=raw, preload_content=False)
+        with patch('requests.Session') as session:
+            session.return_value.__enter__.return_value.request.return_value = streamed
+            value = gemini.generate_image({**request, 'modelDisplay': 'Nano Banana 2.1'}, env={'GOOGLE_API_KEY': 'fixture'})
+        sender.join(5)
+        self.assertEqual(base64.b64decode(value['base64']), master)
 
     def test_gemini_reference_limit_names_the_model_and_unconfigured_models_never_submit(self):
         image = {'mimeType': 'image/png', 'data': 'x'}
