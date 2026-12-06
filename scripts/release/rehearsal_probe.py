@@ -463,7 +463,7 @@ if os.environ.get('REHEARSAL_MCP', '1') == '1':
 import psycopg  # noqa: E402
 NEW_TABLES = ('canvas_board_captions', 'canvas_board_format_payloads', 'agent_grants', 'agent_runs', 'agent_run_steps', 'agent_run_events',
               'agent_inbox', 'agent_chat_assets', 'agent_llm_usage', 'provider_rates', 'price_policies', 'deleted_generation_costs',
-              'generation_cost_adjustments')
+              'generation_cost_adjustments', 'generation_price_credits')
 with psycopg.connect(os.environ['REHEARSAL_OBSERVER_URL']) as observer:
     roles = {name for (name,) in observer.execute('SELECT rolname FROM pg_roles')}
     for role in ('goal4_green_preview_api', 'goal4_green_preview_worker'):

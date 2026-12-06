@@ -38,15 +38,15 @@ PRICE = Coalesce(F('price_cents'), F('cost_cents'))
 PRICE_SQL = 'COALESCE(price_cents, cost_cents)'
 
 
-def price_of(cost_cents, margin_bps):
-    """The user price for a provider cost at a margin in basis points, half up to whole cents (the database trigger
-    generation_user_price computes the same)."""
+def price_of(cost_cents, margin_bps, credit_cents=None):
+    """The user price for a provider cost at a margin in basis points, half up to whole cents, less any credit and never
+    below zero (the database trigger generation_user_price computes the same)."""
     cost = cost_cents or 0
-    return cost + (cost * (margin_bps or 0) + 5000) // 10000
+    return max(cost + (cost * (margin_bps or 0) + 5000) // 10000 - (credit_cents or 0), 0)
 
 
 def item_price(item):
-    return price_of(item.cost_cents, getattr(item, 'price_margin_bps', None))
+    return price_of(item.cost_cents, getattr(item, 'price_margin_bps', None), getattr(item, 'price_credit_cents', None))
 
 
 def margin_bps(model):

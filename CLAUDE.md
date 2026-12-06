@@ -62,7 +62,8 @@ need Docker, Node 22+, ffmpeg and libvips. CI (`.github/workflows/ci.yml`) mirro
   endpoint-specific machine token and signed media/export grant boundaries.
 - ByteDance list prices live only in the dated `provider_rates` table; a price change is a new row, never an edit.
   Record a zero cost only when the provider certainly did not bill; otherwise keep the estimate as
-  `billing_unconfirmed`. The user price is derived from the cost by the database trigger.
+  `billing_unconfirmed`. The user price is derived from the cost by the database trigger; only an audited
+  credit (`manage.py credit_generation_prices`) lowers it, and never the cost.
 - Gemini spend admission is separate from concurrency. Its configured budget is
   in the application's estimator cents; do not reinterpret it as provider USD.
   Empty-window forward progress and per-user fairness must survive changes.

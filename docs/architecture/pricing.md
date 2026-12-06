@@ -1,7 +1,7 @@
 # ByteDance pricing: provider cost, user price and billing certainty
 
 Veevee records two amounts on every generation. `cost_cents` is what the provider bills Veevee. `price_cents` is what
-the user is charged: the cost plus a per-model margin. Both are set by the backend. This page covers the ByteDance
+the user is charged: the cost plus a per-model margin, less any credit. Both are set by the backend. This page covers the ByteDance
 models (BytePlus ModelArk Seedance and Seedream, and BytePlus OmniHuman). Other providers still price from the admin
 pricing rows (`admin_dashboard.Pricing`).
 
@@ -48,17 +48,43 @@ The old ByteDance rows in `pricing` stay in the database for history. They are l
 
 ## User price
 
-The user price is `cost + round_half_up(cost x margin_bps / 10000)`. The margin is set per model in
+The user price is `max(cost + round_half_up(cost x margin_bps / 10000) - credit, 0)`. The margin is set per model in
 `price_policies` (Admin, Pricing, "User price margins"). No row means a margin of 0, which is the current policy.
 
-The `generation_user_price` trigger computes `price_cents` on every insert and on every change to `cost_cents`. No code
-path can set a price apart from its cost. Each row keeps the margin in force when it was created
-(`price_margin_bps`), so a later margin change never reprices earlier work.
+The `generation_user_price` trigger computes `price_cents` on every insert and on every change to `cost_cents`, the
+margin or the credit. No code path can set a price apart from its cost; the only way to lower it is an audited credit
+(below). Each row keeps the margin in force when it was created (`price_margin_bps`), so a later margin change never
+reprices earlier work.
 
 Rows from before the column have a null price. They are read as their cost (`cost_basis.PRICE`).
 
 Quotes return both `costCents` (provider) and `priceCents` (user). Users and agents see and are capped on the price;
 the admin dashboard shows both.
+
+## Credits
+
+A credit gives a user back part of what a job was charged, for example when Veevee delivered less than the user paid
+for. It never touches `cost_cents`, which stays what the provider billed, so provider spend still matches the invoice.
+
+- `generations.price_credit_cents` holds the credit (null means none). The trigger prices the row as
+  `cost + margin - credit`, never below 0. Migration `generation.0016` adds the column, a check that a credit is
+  positive, and the audit table.
+- Every reader of the price counts the credited price at once: agent and board spend caps, admin price totals, the MCP
+  `admin_spend_report` and the provider spend page's price column. Admin cost totals do not move. The library shows the
+  credited price marked "credited", and its tooltip names the amount (`priceCreditCents` on the item).
+- Deleting a credited job keeps its credited price in `deleted_generation_costs`.
+
+Credits are given only with `manage.py credit_generation_prices`:
+
+- `--input PATH` (or `-` for standard input) lists `<generation id> <cents>` per line. `--reason` (the incident) and
+  `--actor` (who gives it) are required.
+- It is a dry run by default. It prints the credit per user and why other lines were skipped.
+- `--apply` writes, one row per transaction, and keeps one `generation_price_credits` row per credit: the reason, the
+  actor, the price before and after, under the run's id.
+- A malformed, zero or repeated line refuses the whole input. A job that already holds a credit, has been deleted, or is
+  priced below its credit is skipped. Running the same input again credits nothing new.
+- `--revert RUN_ID --apply` takes a run's credits back, leaving rows anyone has changed since. A reverted job can be
+  credited again.
 
 ## Billing certainty (`cost_basis`)
 
@@ -153,3 +179,10 @@ Old code keeps working beside new code:
 
 Run the migrations, then deploy api, generation, scheduler, mcp and agent, then the frontend. The scheduler runs the
 resolver and must be able to reach ModelArk; it already holds the key for video polling.
+
+Migration `generation.0016` (credits) is additive too: one nullable column with no default, a check added `NOT VALID`
+(no scan), the audit table with its grants, and the trigger replaced in place. Old code never writes a credit, so the
+trigger prices its rows as before. It waits at most 5 s for its brief lock on `generations` and fails rather than queue
+writers behind a long transaction; run it again if it does. New code reads the column, so migrate first, then deploy
+api, generation, scheduler, mcp, agent and export; running old processes keep working, and the new launchers accept
+106 migration rows (`deploy/legacy_config.py`).
