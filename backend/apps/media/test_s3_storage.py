@@ -1,6 +1,7 @@
 """S3 as the media store while GCS is unavailable: prefixed writes, legacy reads, presigned single-PUT uploads."""
 import io
 import os
+from datetime import datetime
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -100,10 +101,23 @@ class PrefixedS3AdapterTests(SimpleTestCase):
         signed = query['X-Amz-SignedHeaders'][0].split(';')
         self.assertIn('content-type', signed)
         self.assertIn('if-none-match', signed, 'create-only: the URL cannot overwrite a verified object')
+        self.assertIn('content-length', signed)
         for unsafe in (url.replace('https://', 'http://'), url.replace(BUCKET, 'other-bucket'),
                        url.replace('.amazonaws.com', '.amazonaws.com:444'), 'https://storage.googleapis.com/upload?id=x'):
             with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
                 validate_s3_upload_uri(unsafe, self.adapter)
+
+
+    def test_presigned_reference_uploads_accept_only_the_declared_byte_size(self):
+        def presign(size):
+            return self.client.generate_presigned_url('put_object', Params={'Bucket':BUCKET,
+                'Key':PREFIX + 'uploads/image-reference/a-b', 'ContentType':'image/png', 'ContentLength':size,
+                'IfNoneMatch':'*'}, ExpiresIn=S3Adapter.REFERENCE_UPLOAD_SECONDS)
+        with patch('botocore.auth.get_current_datetime', return_value=datetime(2026, 12, 9, 12)):
+            url = self.adapter.begin_reference_upload('uploads/image-reference/a-b', 'image/png', len(PNG))
+            self.assertEqual(url, presign(len(PNG)))
+            self.assertNotEqual(parse_qs(urlsplit(url).query)['X-Amz-Signature'],
+                                parse_qs(urlsplit(presign(len(PNG) + 1)).query)['X-Amz-Signature'])
 
 
 class ConfiguredS3StorageTests(SimpleTestCase):

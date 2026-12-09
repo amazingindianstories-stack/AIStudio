@@ -598,9 +598,9 @@ class S3Adapter:
         raise ValueError('Resumable export upload sessions require the GCS backend.')
 
     def begin_reference_upload(self, key, content_type, size, origin=None):
-        """One create-only presigned PUT bound to this key and content type; finalization checks size, type and bytes."""
+        """One create-only presigned PUT bound to this key, content type and size; finalization checks the bytes."""
         return self.client.generate_presigned_url('put_object', Params={'Bucket':self.bucket, 'Key':key,
-            'ContentType':content_type, 'IfNoneMatch':'*'}, ExpiresIn=self.REFERENCE_UPLOAD_SECONDS)
+            'ContentType':content_type, 'ContentLength':size, 'IfNoneMatch':'*'}, ExpiresIn=self.REFERENCE_UPLOAD_SECONDS)
 
     def upload_metadata(self, key):
         try:

@@ -34,8 +34,9 @@ S3 is primary.
 
 Browser reference uploads on S3 are one presigned PUT of the whole file (`uploadProtocol: single-put`, at most 5 GB)
 instead of the GCS resumable session; an interrupted upload restarts from the beginning. The presigned PUT signs
-`If-None-Match: *` (create-only, like the GCS session's `if_generation_match=0`), so a verified upload cannot be
-overwritten through its URL; the CORS rules must allow that header. Export archives are built by
+the declared `Content-Length` and `If-None-Match: *` (sized and create-only, like the GCS session's `size` and
+`if_generation_match=0`), so its URL takes only that many bytes and cannot overwrite a verified upload; the CORS rules
+must allow `If-None-Match`. Export archives are built by
 the export worker and work on S3; the legacy external export worker's resumable session does not.
 
 ## Back to GCS
