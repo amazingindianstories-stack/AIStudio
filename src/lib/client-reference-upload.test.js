@@ -217,7 +217,7 @@ test('S3 sessions accept only an S3 virtual host and stop on a refused signature
 
 test('an S3 412 means an earlier PUT already stored the object, so the upload goes on to finalize', async () => {
   const calls = [];
-  const result = await uploadFileDirect(file, 'video-reference', { retryDelayMs: 0, fetchImpl: async (url, options) => {
+  const result = await uploadFileDirect(file, 'video-reference', { retryDelayMs: 0, fetchImpl: async url => {
     calls.push(url === s3Session.uploadUrl ? 'put' : url);
     if (url === '/api/uploads/init') return reply(200, s3Session);
     if (url.endsWith('/finalize')) return reply(200, ready);

@@ -150,7 +150,7 @@ connections, and the idle-in-transaction timeout kills it.
 
 | Site | Why it stays |
 |---|---|
-| `apps/media/uploads.py` `initialize_upload`: `begin_reference_upload` (creates a GCS resumable session) inside the actor-lock transaction | one short HTTP call per upload, bounded by the API's 30 s idle-in-transaction limit; moving it out would need a second state for a half-created session |
+| `apps/media/uploads.py` `initialize_upload`: `begin_reference_upload` (creates a GCS resumable session; on S3 it only signs a presigned PUT locally) inside the actor-lock transaction | at most one short HTTP call per upload, bounded by the API's 30 s idle-in-transaction limit; moving it out would need a second state for a half-created session |
 | Higgsfield `persist_rotation` (token rotation write) | a single short write |
 
 If a new feature genuinely needs a session (a long cursor, `LISTEN`, a session lock), connect it directly with its own
