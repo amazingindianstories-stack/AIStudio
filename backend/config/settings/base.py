@@ -55,15 +55,16 @@ VEEVEE_AUDIO_TRANSCRIBER = 'apps.media.audio.configured_transcriber'
 # cloud credentials. Tests inject memory/filesystem services on disposable paths.
 _media_backend = os.environ.get('VEEVEE_MEDIA_BACKEND')
 _media_bucket = os.environ.get('GCP_MEDIA_BUCKET', os.environ.get('GCS_BUCKET_NAME', ''))
+# One namespace for both cloud backends, so an object keeps its name when it is copied between GCS and S3.
+_media_prefix = os.environ.get('VEEVEE_MEDIA_PREFIX', '')
+if _media_prefix and (len(_media_prefix) < 16 or not _media_prefix.endswith('/') or _media_prefix.startswith('/')
+                      or any(part in ('.', '..') for part in _media_prefix.split('/'))):
+    raise ImproperlyConfigured('VEEVEE_MEDIA_PREFIX must be a relative path of at least 16 characters ending in /')
 if _media_backend == 'filesystem':
     if not os.environ.get('VEEVEE_MEDIA_ROOT'):
         raise ImproperlyConfigured('Filesystem media requires an explicit VEEVEE_MEDIA_ROOT')
     VEEVEE_MEDIA_CONFIG = {'backend': 'filesystem', 'root': os.environ['VEEVEE_MEDIA_ROOT']}
 elif _media_backend == 'gcs' or (not _media_backend and _media_bucket):
-    _media_prefix = os.environ.get('VEEVEE_MEDIA_PREFIX', '')
-    if _media_prefix and (len(_media_prefix) < 16 or not _media_prefix.endswith('/') or _media_prefix.startswith('/')
-                          or any(part in ('.', '..') for part in _media_prefix.split('/'))):
-        raise ImproperlyConfigured('VEEVEE_MEDIA_PREFIX must be a relative path of at least 16 characters ending in /')
     VEEVEE_MEDIA_CONFIG = {'backend': 'gcs', 'bucket': _media_bucket, 'prefix': _media_prefix,
         'project': os.environ.get('GCP_PROJECT_ID'), 'cdn_url': GCP_MEDIA_CDN_URL,
         'service_account_email': os.environ.get('GCP_SERVICE_ACCOUNT_EMAIL'),
@@ -71,7 +72,7 @@ elif _media_backend == 'gcs' or (not _media_backend and _media_bucket):
         'legacy_s3_bucket': os.environ.get('AWS_S3_BUCKET_NAME') if os.environ.get('GCS_MIGRATION_READ_FALLBACK') == '1' else None,
         'legacy_s3_region': os.environ.get('AWS_REGION', 'us-east-1')}
 elif _media_backend == 's3':
-    VEEVEE_MEDIA_CONFIG = {'backend': 's3', 'bucket': os.environ.get('AWS_S3_BUCKET_NAME'),
+    VEEVEE_MEDIA_CONFIG = {'backend': 's3', 'bucket': os.environ.get('AWS_S3_BUCKET_NAME'), 'prefix': _media_prefix,
                           'region': os.environ.get('AWS_REGION', 'us-east-1')}
 elif _media_backend:
     raise ImproperlyConfigured('Unsupported VEEVEE_MEDIA_BACKEND')

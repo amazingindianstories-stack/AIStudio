@@ -104,8 +104,31 @@ async function pause(milliseconds, signal) {
   });
 }
 
-/** Original bytes go directly to a native GCS session. API requests are metadata
- * only; session bearer URLs exist solely in this call's memory. Local fixture
+/** One presigned PUT of the whole file (S3). A retry resends everything; finalize verifies size, type and bytes. */
+async function putWhole(fetchImpl, url, file, contentType, { attempts, signal, onProgress, timeoutMs, retryDelayMs }) {
+  // One request carries the whole file: on top of the per-request timeout, allow it to go as slowly as 256 KB/s.
+  const timeout = timeoutMs + Math.ceil(file.size / 256);
+  for (let attempt = 0; ; attempt += 1) {
+    abortCheck(signal);
+    try {
+      const response = await request(fetchImpl, url, { method: "PUT", redirect: "error", credentials: "omit",
+        headers: { "Content-Type": contentType }, body: file }, signal, timeout);
+      if (response.redirected) throw uploadError("Storage unexpectedly redirected the upload.");
+      if (response.status === 200 || response.status === 201 || response.status === 204) break;
+      throw uploadError(`Storage rejected the upload (${response.status}).`,
+        response.status === 408 || response.status === 429 || response.status >= 500);
+    } catch (error) {
+      abortCheck(signal);
+      if (error.retryable === false || attempt + 1 >= attempts) throw error;
+      await pause(retryDelayMs * 2 ** attempt, signal);
+    }
+  }
+  onProgress?.({ uploadedBytes: file.size, totalBytes: file.size, state: "uploading" });
+}
+
+/** Original bytes go directly to a native GCS session (or, while S3 is the media
+ * store, one presigned S3 PUT). API requests are metadata only; session bearer
+ * URLs exist solely in this call's memory. Local fixture
  * storage implements the same Content-Range protocol with cookie authentication.
  */
 export async function uploadFileDirect(file, purpose, {
@@ -152,13 +175,45 @@ export async function uploadFileDirect(file, purpose, {
     if (!session.uploadUrl || !session.key) throw new Error("Upload negotiation returned an invalid storage session.");
     const url = session.uploadUrl;
     const local = url.startsWith("/api/uploads/");
+    const singlePut = session.uploadProtocol === "single-put";
     if (!local) {
       const target = new URL(url);
       if (target.protocol !== "https:" || target.username || target.password || target.port
-        || target.hash || !(target.hostname === "storage.googleapis.com"
-          || /^[a-z0-9][a-z0-9.-]*\.storage\.googleapis\.com$/.test(target.hostname))) {
+        || target.hash || !(singlePut ? /^[a-z0-9][a-z0-9.-]*\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com$/.test(target.hostname)
+          : target.hostname === "storage.googleapis.com"
+            || /^[a-z0-9][a-z0-9.-]*\.storage\.googleapis\.com$/.test(target.hostname))) {
         throw new Error("Upload negotiation returned an unsafe storage URL.");
       }
+    }
+    async function finalize() {
+      onProgress?.({ uploadedBytes: file.size, totalBytes: file.size, state: "verifying" });
+      const verifyDeadline = Date.now() + verifyTimeoutMs;
+      for (let attempt = 0; attempt < attempts;) {
+        try {
+          const ready = await jsonRequest(fetchImpl, `/api/uploads/${session.uploadId}/finalize`,
+            { version: 1 }, signal, metadataTimeoutMs);
+          if (ready.state !== "ready" || !ready.referenceId || !ready.ref) {
+            throw uploadError("Upload verification did not return a reusable reference.");
+          }
+          onProgress?.({ uploadedBytes: file.size, totalBytes: file.size, state: "ready" });
+          return ready;
+        } catch (error) {
+          abortCheck(signal);
+          // An earlier finalize is still hashing the object; wait for it instead of failing the upload.
+          if (error.code === "UPLOAD_VERIFYING" && Date.now() < verifyDeadline) {
+            await pause(verifyPollMs, signal);
+            continue;
+          }
+          attempt += 1;
+          if (error.retryable === false || attempt >= attempts) throw error;
+          await pause(retryDelayMs * 2 ** (attempt - 1), signal);
+        }
+      }
+    }
+    if (singlePut) {
+      // S3 has no resumable session: the whole file goes in one presigned PUT, retried whole.
+      await putWhole(fetchImpl, url, file, contentType, { attempts, signal, onProgress, timeoutMs, retryDelayMs });
+      return await finalize();
     }
     let offset = 0;
     let failures = 0;
@@ -209,29 +264,7 @@ export async function uploadFileDirect(file, purpose, {
         }
       }
     }
-    onProgress?.({ uploadedBytes: file.size, totalBytes: file.size, state: "verifying" });
-    const verifyDeadline = Date.now() + verifyTimeoutMs;
-    for (let attempt = 0; attempt < attempts;) {
-      try {
-        const ready = await jsonRequest(fetchImpl, `/api/uploads/${session.uploadId}/finalize`,
-          { version: 1 }, signal, metadataTimeoutMs);
-        if (ready.state !== "ready" || !ready.referenceId || !ready.ref) {
-          throw uploadError("Upload verification did not return a reusable reference.");
-        }
-        onProgress?.({ uploadedBytes: file.size, totalBytes: file.size, state: "ready" });
-        return ready;
-      } catch (error) {
-        abortCheck(signal);
-        // An earlier finalize is still hashing the object; wait for it instead of failing the upload.
-        if (error.code === "UPLOAD_VERIFYING" && Date.now() < verifyDeadline) {
-          await pause(verifyPollMs, signal);
-          continue;
-        }
-        attempt += 1;
-        if (error.retryable === false || attempt >= attempts) throw error;
-        await pause(retryDelayMs * 2 ** (attempt - 1), signal);
-      }
-    }
+    return await finalize();
   } catch (error) {
     if (session?.uploadId && signal?.aborted) {
       // Cancellation is explicit; failures remain resumable, not destructive.

@@ -299,6 +299,14 @@ def remote_verification(asset):
             else 'local_only')
 
 
+def signed_by_storage(host):
+    """The signed read URL BytePlus fetches comes from GCS, or from the configured S3 bucket (primary or read fallback)."""
+    from apps.media.storage import S3Adapter, get_storage
+    storage = get_storage()
+    adapters = (storage.primary, storage.fallback)
+    return host == 'storage.googleapis.com' or any(isinstance(a, S3Adapter) and a.signs_host(host) for a in adapters)
+
+
 def native_client():
     from apps.integrations.byteplus import BytePlusClient, config_from_env
     from apps.integrations import transport
@@ -325,7 +333,7 @@ def native_client():
                 return super().request(method, url, **kwargs)
             source = urlsplit(p.get('URL', ''))
             if (set(p) != {'GroupId', 'URL', 'Name', 'AssetType', 'ProjectName', 'Moderation'} or not p['GroupId'] or p['AssetType'] != 'Image'
-                    or p['ProjectName'] != 'default' or p['Moderation'] != {'Strategy': 'Default'} or source.scheme != 'https' or source.hostname != 'storage.googleapis.com'):
+                    or p['ProjectName'] != 'default' or p['Moderation'] != {'Strategy': 'Default'} or source.scheme != 'https' or not signed_by_storage(source.hostname)):
                 raise ValueError('Native portrait registration payload mismatch')
             return super().request(method, url, **kwargs)
     c = config_from_env()

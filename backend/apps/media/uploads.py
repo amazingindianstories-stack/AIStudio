@@ -58,7 +58,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 from apps.common import leases
-from .storage import FileSystemAdapter, GCSAdapter, MediaNotFoundError
+from .storage import FileSystemAdapter, GCSAdapter, MediaNotFoundError, S3Adapter
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +109,7 @@ def _owned_session(actor_id, session_id, *, locked=False):
 
 
 def _metadata(storage, key):
-    if isinstance(storage.primary, GCSAdapter):
+    if isinstance(storage.primary, (GCSAdapter, S3Adapter)):
         return storage.primary.upload_metadata(key)
     media = storage.primary.open(key)
     try:
@@ -142,6 +142,9 @@ def session_result(row, storage, *, include_uri=False):
             result['uploadUrl'] = f'/api/uploads/{row.id}/local'
     elif include_uri and row.session_uri:     # server-side sessions (``store_upload``) have no browser session
         result['uploadUrl'] = _cipher().decrypt(row.session_uri.encode()).decode()
+    if isinstance(storage.primary, S3Adapter) and not row.finalized_at:
+        # S3 takes the whole file in one presigned PUT, not Content-Range chunks.
+        result.update(uploadProtocol='single-put', chunkBytes=row.byte_size)
     return result
 
 
@@ -164,7 +167,7 @@ def initialize_upload(actor_id, body, storage, *, origin=None, server_side=False
         or not isinstance(checksum, str) or (checksum and not re.fullmatch('[0-9a-f]{64}', checksum))
         or not isinstance(request_key, str) or len(request_key) > 128):
         raise UploadError('INVALID_UPLOAD_METADATA')
-    if not isinstance(storage.primary, (GCSAdapter, FileSystemAdapter)):
+    if not isinstance(storage.primary, (GCSAdapter, S3Adapter, FileSystemAdapter)):
         raise UploadError('RESUMABLE_STORAGE_UNAVAILABLE', 503)
     with transaction.atomic():
         # Serializes quota and idempotency admission for this actor only.
@@ -193,10 +196,13 @@ def initialize_upload(actor_id, body, storage, *, origin=None, server_side=False
             key=f'{PURPOSES[purpose][0]}/{actor_id}-{identifier}', purpose=purpose,
             content_type=mime, byte_size=size, filename=filename, sha256=checksum,
             request_key=request_key, expires_at=timezone.now()+timedelta(hours=24), state='uploading')
-        if isinstance(storage.primary, GCSAdapter) and not server_side:
+        if isinstance(storage.primary, (GCSAdapter, S3Adapter)) and not server_side:
             uri = storage.primary.begin_reference_upload(row.key, mime, size, origin)
-            from .storage import validate_gcs_session_uri
-            validate_gcs_session_uri(uri)
+            from .storage import validate_gcs_session_uri, validate_s3_upload_uri
+            if isinstance(storage.primary, S3Adapter):
+                validate_s3_upload_uri(uri, storage.primary)
+            else:
+                validate_gcs_session_uri(uri)
             row.session_uri = _cipher().encrypt(uri.encode()).decode()
         row.save(force_insert=True)
         return session_result(row, storage, include_uri=True)

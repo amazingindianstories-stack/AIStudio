@@ -1,0 +1,17 @@
+{
+  "CORSRules": [
+    {
+      "AllowedOrigins": [
+        "https://www.veevee.ai",
+        "https://veevee.ai",
+        "https://aistudio-v1.vercel.app",
+        "https://aistudio-v1-amazing-indian-stories.vercel.app",
+        "https://aistudio-v1-git-main-amazing-indian-stories.vercel.app"
+      ],
+      "AllowedMethods": ["GET", "PUT", "HEAD"],
+      "AllowedHeaders": ["Content-Type", "Range"],
+      "ExposeHeaders": ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag"],
+      "MaxAgeSeconds": 3600
+    }
+  ]
+}

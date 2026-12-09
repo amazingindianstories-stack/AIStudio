@@ -402,14 +402,16 @@ class GCSAdapter:
             raise
 
 
-class PrefixedGCSAdapter(GCSAdapter):
-    """Production media namespace inside a shared bucket.
+class PrefixedStorage:
+    """Production media namespace inside a shared bucket, for either cloud adapter it is mixed into.
 
     Writes always go under ``prefix``. Reads try the canonical key first so
     objects written before the namespace existed keep working, then the
     prefixed key (for ``thumbs/`` derivatives, the prefixed key is checked first
     because derivatives are always written under ``prefix``). Browser URLs are
     short-lived signed reads, cached per process so large boards reuse URLs.
+    Object names are therefore identical in GCS and S3, so a copy between the
+    two buckets needs no database rewrite.
     """
     READ_URL_SECONDS = 900
     READ_URL_CACHE_SECONDS = 300
@@ -495,9 +497,21 @@ class PrefixedGCSAdapter(GCSAdapter):
         return super().upload_metadata(self.private_key(key))
 
 
+class PrefixedGCSAdapter(PrefixedStorage, GCSAdapter):
+    pass
+
+
 class S3Adapter:
+    # A browser reference upload is one presigned PUT (S3 has no resumable session); it lives as long as its
+    # upload session, which ``uploads`` expires after 24 hours.
+    REFERENCE_UPLOAD_SECONDS = 24 * 60 * 60
+
     def __init__(self, client, bucket):
         self.client, self.bucket = client, bucket
+
+    def signs_host(self, host):
+        """The virtual-hosted authority this bucket's presigned URLs use (``bucket.s3[.region].amazonaws.com``)."""
+        return bool(re.fullmatch(re.escape(self.bucket) + r'\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com', host or ''))
 
     def open(self, key, range_header=None):
         try:
@@ -530,6 +544,17 @@ class S3Adapter:
 
     def put(self, key, data, content_type, cache_control):
         self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type, CacheControl=cache_control)
+
+    def put_create_only(self, key, data, content_type, cache_control):
+        """Write only when no object exists (S3 conditional write); a concurrent writer wins silently."""
+        try:
+            self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type,
+                                   CacheControl=cache_control, IfNoneMatch='*')
+        except Exception as error:
+            if getattr(error, 'response', {}).get('Error', {}).get('Code') in ('PreconditionFailed', '412', 'ConditionalRequestConflict'):
+                return False
+            raise
+        return True
 
     def put_stream(self, key, stream, content_type, cache_control):
         start = stream.tell()
@@ -571,6 +596,46 @@ class S3Adapter:
 
     def create_resumable_upload_session(self, key):
         raise ValueError('Resumable export upload sessions require the GCS backend.')
+
+    def begin_reference_upload(self, key, content_type, size, origin=None):
+        """One presigned PUT bound to this key and content type; finalization checks size, type and bytes."""
+        return self.client.generate_presigned_url('put_object', Params={'Bucket':self.bucket, 'Key':key,
+            'ContentType':content_type}, ExpiresIn=self.REFERENCE_UPLOAD_SECONDS)
+
+    def upload_metadata(self, key):
+        try:
+            metadata = self.client.head_object(Bucket=self.bucket, Key=key)
+        except Exception as error:
+            if _missing(error):
+                raise MediaNotFoundError(key) from error
+            raise
+        return {'size': int(metadata.get('ContentLength', 0)), 'contentType': metadata.get('ContentType')}
+
+
+class PrefixedS3Adapter(PrefixedStorage, S3Adapter):
+    pass
+
+
+def validate_s3_upload_uri(uri, adapter):
+    """A presigned reference upload may only target the adapter's own bucket over HTTPS."""
+    parsed = urlsplit(uri)
+    if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.port
+            or parsed.fragment or not adapter.signs_host(parsed.hostname)):
+        raise ValueError('Unsafe presigned upload URL.')
+    return uri
+
+
+def _s3_client(region):
+    import boto3
+    from botocore.config import Config
+    # SigV4 on the bucket's virtual host: the authority browsers, providers and the upload checks expect.
+    return boto3.client('s3', region_name=region, config=Config(connect_timeout=15, read_timeout=15,
+        retries={'max_attempts':2}, signature_version='s3v4', s3={'addressing_style':'virtual'}))
+
+
+def _s3_adapter(bucket, region, prefix):
+    client = _s3_client(region or 'us-east-1')
+    return PrefixedS3Adapter(client, bucket, prefix=prefix) if prefix else S3Adapter(client, bucket)
 
 
 class StorageService:
@@ -779,22 +844,16 @@ def configured_storage():
             primary = GCSAdapter(client, config['bucket'], cdn_url=config.get('cdn_url', ''),**signing)
         fallback = GCSAdapter(client, config['fallback_bucket'],**signing) if config.get('fallback_bucket') else None
         if config.get('legacy_s3_bucket'):
-            import boto3
-            from botocore.config import Config
-            legacy_client = boto3.client('s3',region_name=config.get('legacy_s3_region','us-east-1'),
-                config=Config(connect_timeout=15,read_timeout=15,retries={'max_attempts':2}))
-            legacy = S3Adapter(legacy_client,config['legacy_s3_bucket'])
+            # Objects written while S3 was primary carry the same prefixed names, so read them the same way.
+            legacy = _s3_adapter(config['legacy_s3_bucket'], config.get('legacy_s3_region'), config.get('prefix'))
             if fallback:
                 fallback = StorageService(fallback,legacy)
             else:
                 fallback = legacy
         return StorageService(primary, fallback, reference_fetcher=reference_fetcher)
     if backend == 's3':
-        import boto3
-        from botocore.config import Config
-        client = boto3.client('s3', region_name=config.get('region', 'us-east-1'),
-            config=Config(connect_timeout=15, read_timeout=15, retries={'max_attempts':2}))
-        return StorageService(S3Adapter(client, config['bucket']),reference_fetcher=reference_fetcher)
+        return StorageService(_s3_adapter(config['bucket'], config.get('region'), config.get('prefix')),
+                              reference_fetcher=reference_fetcher)
     raise ImproperlyConfigured('Explicit VEEVEE_MEDIA_STORAGE or VEEVEE_MEDIA_CONFIG is required.')
 
 

@@ -324,6 +324,42 @@ class LegacyConfigTests(SimpleTestCase):
             with self.subTest(pooler=pooler), self.assertRaises(SystemExit):
                 self.legacy.translate('api', {**self.api_env(), 'VEEVEE_DB_POOLER': pooler})
 
+    def media_s3_components(self):
+        return (('api', self.api_env()), ('mcp', {**self.api_env(), 'VEEVEE_MCP': '1'}), ('agent', self.api_env()),
+                ('generation', self.worker_env('generation')), ('export', self.worker_env('export')),
+                ('scheduler', self.worker_env('scheduler')))
+
+    def test_the_media_s3_switch_moves_every_service_to_the_bucket_and_unset_means_gcs(self):
+        s3 = {'VEEVEE_MEDIA_S3': 'primary', 'VEEVEE_MEDIA_S3_BUCKET': 'ais-film-platform-media',
+              'AWS_ACCESS_KEY_ID': 'AKIAFIXTURE', 'AWS_SECRET_ACCESS_KEY': 'fixture-secret'}
+        added = {'VEEVEE_MEDIA_BACKEND': 's3', 'AWS_S3_BUCKET_NAME': 'ais-film-platform-media', 'AWS_REGION': 'us-east-1',
+                 'AWS_ACCESS_KEY_ID': 'AKIAFIXTURE', 'AWS_SECRET_ACCESS_KEY': 'fixture-secret'}
+        for component, env in self.media_s3_components():
+            with self.subTest(component=component):
+                gcs = self.legacy.translate(component, env)
+                self.assertEqual((gcs['VEEVEE_MEDIA_BACKEND'], gcs['GCP_MEDIA_BUCKET']), ('gcs', 'aistudio-media-bucket'))
+                self.assertFalse(any(key.startswith('AWS_') and key != 'AWS_EC2_METADATA_DISABLED' for key in gcs))
+                self.assertNotIn('GCS_MIGRATION_READ_FALLBACK', gcs)
+                # A key pair left on the service after the switch is unset stays out of Django: unsetting is the rollback.
+                self.assertEqual(self.legacy.translate(component, {**env, **s3, 'VEEVEE_MEDIA_S3': ''}), gcs)
+                out = self.legacy.translate(component, {**env, **s3})
+                self.assertEqual(out, {**gcs, **added}, 'only the media backend and its credentials change')
+                self.assertEqual(out['VEEVEE_MEDIA_PREFIX'], 'private/prefix/value/', 'writes keep the GCS object names')
+                fallback = self.legacy.translate(component, {**env, **s3, 'VEEVEE_MEDIA_S3': 'fallback',
+                                                             'VEEVEE_MEDIA_S3_REGION': 'us-east-1'})
+                self.assertEqual(fallback, {**gcs, **added, 'VEEVEE_MEDIA_BACKEND': 'gcs', 'GCS_MIGRATION_READ_FALLBACK': '1'})
+
+    def test_the_media_s3_switch_refuses_to_start_half_configured(self):
+        s3 = {'VEEVEE_MEDIA_S3': 'primary', 'VEEVEE_MEDIA_S3_BUCKET': 'ais-film-platform-media',
+              'AWS_ACCESS_KEY_ID': 'AKIAFIXTURE', 'AWS_SECRET_ACCESS_KEY': 'fixture-secret'}
+        for change in ({'VEEVEE_MEDIA_S3': 'yes'}, {'VEEVEE_MEDIA_S3_BUCKET': ''}, {'VEEVEE_MEDIA_S3_BUCKET': 'Bad_Bucket'},
+                       {'VEEVEE_MEDIA_S3_REGION': 'nowhere'}, {'AWS_ACCESS_KEY_ID': ''}, {'AWS_SECRET_ACCESS_KEY': ''}):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                self.legacy.translate('api', {**self.api_env(), **s3, **change})
+        unprefixed = self.api_env(media_prefix='')
+        with self.assertRaises(SystemExit):
+            self.legacy.translate('api', {**unprefixed, **s3})
+
     def test_magnific_key_flag_and_cdn_pass_through_only_when_set(self):
         plain = self.legacy.translate('generation', {**self.worker_env('generation'), 'MAGNIFIC_API_KEY': 'mk'})
         self.assertNotIn('MAGNIFIC_API_KEY', plain, 'a key set ahead of the flag stays out of Django')
