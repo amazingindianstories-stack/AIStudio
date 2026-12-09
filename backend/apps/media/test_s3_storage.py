@@ -1,12 +1,13 @@
 """S3 as the media store while GCS is unavailable: prefixed writes, legacy reads, presigned single-PUT uploads."""
 import io
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from botocore.exceptions import ClientError
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.utils import timezone
 from apps.authentication.models import User
 from .models import UploadSession
 from .storage import (MediaNotFoundError, PrefixedS3Adapter, S3Adapter, StorageService, _s3_client, configured_storage,
@@ -97,7 +98,7 @@ class PrefixedS3AdapterTests(SimpleTestCase):
         parsed = urlsplit(url)
         self.assertEqual(parsed.path, '/' + PREFIX + 'uploads/image-reference/a-b')
         query = parse_qs(parsed.query)
-        self.assertEqual(query['X-Amz-Expires'], ['86400'])
+        self.assertEqual(query['X-Amz-Expires'], ['3600'])
         signed = query['X-Amz-SignedHeaders'][0].split(';')
         self.assertIn('content-type', signed)
         self.assertIn('if-none-match', signed, 'create-only: the URL cannot overwrite a verified object')
@@ -157,6 +158,8 @@ class S3ReferenceUploadTests(TransactionTestCase):
         self.assertEqual((target.hostname, target.path), (BUCKET + '.s3.amazonaws.com', '/' + PREFIX + session['key']))
         row = UploadSession.objects.get(id=session['uploadId'])
         self.assertNotIn('X-Amz-Signature', row.session_uri, 'the bearer URL is stored encrypted')
+        self.assertLessEqual(row.expires_at - timezone.now(), timedelta(hours=1), 'the session ends with its URL')
+        self.assertGreater(row.expires_at - timezone.now(), timedelta(minutes=59))
         self.assertEqual(upload_status(self.user.id, row.id, self.storage)['uploadUrl'], session['uploadUrl'])
         with self.assertRaises(UploadError) as incomplete:
             finalize_upload(self.user.id, session['uploadId'], self.storage)
@@ -174,6 +177,7 @@ class S3ReferenceUploadTests(TransactionTestCase):
         self.assertNotIn(PREFIX + session['key'], self.client.objects)
         server = initialize_upload(self.user.id, self.body(), self.storage, server_side=True)
         self.assertNotIn('uploadUrl', server)
+        self.assertGreater(UploadSession.objects.get(id=server['uploadId']).expires_at - timezone.now(), timedelta(hours=23))
 
 
 class PortraitRegistrationHostTests(SimpleTestCase):

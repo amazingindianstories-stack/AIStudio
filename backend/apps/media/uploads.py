@@ -192,10 +192,12 @@ def initialize_upload(actor_id, body, storage, *, origin=None, server_side=False
                 settings, 'VEEVEE_UPLOAD_INFLIGHT_BYTES', 8*1024**3):
             raise UploadError('UPLOAD_QUOTA_EXCEEDED', 429)
         identifier = uuid4()
+        browser_s3 = isinstance(storage.primary, S3Adapter) and not server_side
+        lifetime = timedelta(seconds=S3Adapter.REFERENCE_UPLOAD_SECONDS) if browser_s3 else timedelta(hours=24)
         row = _session_model()(id=identifier, actor_id=actor_id,
             key=f'{PURPOSES[purpose][0]}/{actor_id}-{identifier}', purpose=purpose,
             content_type=mime, byte_size=size, filename=filename, sha256=checksum,
-            request_key=request_key, expires_at=timezone.now()+timedelta(hours=24), state='uploading')
+            request_key=request_key, expires_at=timezone.now()+lifetime, state='uploading')
         if isinstance(storage.primary, (GCSAdapter, S3Adapter)) and not server_side:
             uri = storage.primary.begin_reference_upload(row.key, mime, size, origin)
             from .storage import validate_gcs_session_uri, validate_s3_upload_uri

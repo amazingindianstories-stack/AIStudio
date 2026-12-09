@@ -502,9 +502,9 @@ class PrefixedGCSAdapter(PrefixedStorage, GCSAdapter):
 
 
 class S3Adapter:
-    # A browser reference upload is one presigned PUT (S3 has no resumable session); it lives as long as its
-    # upload session, which ``uploads`` expires after 24 hours.
-    REFERENCE_UPLOAD_SECONDS = 24 * 60 * 60
+    # A browser reference upload is one presigned PUT (S3 has no resumable session) that cannot be revoked; it
+    # lives as long as its upload session, which ``uploads`` expires after this hour.
+    REFERENCE_UPLOAD_SECONDS = 60 * 60
 
     def __init__(self, client, bucket):
         self.client, self.bucket = client, bucket
