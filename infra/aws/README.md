@@ -36,12 +36,17 @@ Browser reference uploads on S3 are one presigned PUT of the whole file (`upload
 instead of the GCS resumable session; an interrupted upload restarts from the beginning. The presigned PUT signs
 the declared `Content-Length` and `If-None-Match: *` (sized and create-only, like the GCS session's `size` and
 `if_generation_match=0`), so its URL takes only that many bytes and cannot overwrite a verified upload; the CORS rules
-must allow `If-None-Match`. The URL and its upload session last one hour (GCS sessions last 24 hours).
+must allow `If-None-Match`. The URL and its upload session last one hour (GCS sessions last 24 hours). Export
+archives are built by the export worker and work on S3; the legacy external export worker's resumable session does not.
 
-Known limit, accepted for the fallback: a presigned S3 upload URL cannot be revoked. After cancelling an upload, an
-authenticated user can PUT the declared size to the same key under the prefix again within the URL's hour, leaving an
-object no upload row tracks. Export archives are built by
-the export worker and work on S3; the legacy external export worker's resumable session does not.
+Known limits, accepted for the fallback:
+
+- A presigned S3 upload URL cannot be revoked. After cancelling an upload, an authenticated user can PUT the declared
+  size to the same key under the prefix again within the URL's hour, leaving an object no upload row tracks.
+- An S3 browser upload session lasts one hour, the same as its presigned URL, so a single PUT that runs past the hour
+  (for example a 1.8 GB video reference on a ~3 Mbps uplink, about 80 minutes) is rejected at finalize with
+  `UPLOAD_EXPIRED`. If the expiry sweep cancels the session mid-transfer, the late PUT can leave an untracked object
+  under the prefix. Workaround: upload large references from a faster connection while S3 is primary.
 
 ## Back to GCS
 
