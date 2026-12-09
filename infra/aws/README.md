@@ -33,7 +33,9 @@ S3 is primary.
   file://infra/aws/media-bucket-cors.json`. Browsers PUT uploads straight to presigned URLs and read signed URLs.
 
 Browser reference uploads on S3 are one presigned PUT of the whole file (`uploadProtocol: single-put`, at most 5 GB)
-instead of the GCS resumable session; an interrupted upload restarts from the beginning. Export archives are built by
+instead of the GCS resumable session; an interrupted upload restarts from the beginning. The presigned PUT signs
+`If-None-Match: *` (create-only, like the GCS session's `if_generation_match=0`), so a verified upload cannot be
+overwritten through its URL; the CORS rules must allow that header. Export archives are built by
 the export worker and work on S3; the legacy external export worker's resumable session does not.
 
 ## Back to GCS

@@ -104,7 +104,8 @@ async function pause(milliseconds, signal) {
   });
 }
 
-/** One presigned PUT of the whole file (S3). A retry resends everything; finalize verifies size, type and bytes. */
+/** One create-only presigned PUT of the whole file (S3). A retry resends everything; a 412 means an earlier
+ * attempt already stored the object. Finalize verifies size, type and bytes. */
 async function putWhole(fetchImpl, url, file, contentType, { attempts, signal, onProgress, timeoutMs, retryDelayMs }) {
   // One request carries the whole file: on top of the per-request timeout, allow it to go as slowly as 256 KB/s.
   const timeout = timeoutMs + Math.ceil(file.size / 256);
@@ -112,9 +113,9 @@ async function putWhole(fetchImpl, url, file, contentType, { attempts, signal, o
     abortCheck(signal);
     try {
       const response = await request(fetchImpl, url, { method: "PUT", redirect: "error", credentials: "omit",
-        headers: { "Content-Type": contentType }, body: file }, signal, timeout);
+        headers: { "Content-Type": contentType, "If-None-Match": "*" }, body: file }, signal, timeout);
       if (response.redirected) throw uploadError("Storage unexpectedly redirected the upload.");
-      if (response.status === 200 || response.status === 201 || response.status === 204) break;
+      if (response.status === 200 || response.status === 201 || response.status === 204 || response.status === 412) break;
       throw uploadError(`Storage rejected the upload (${response.status}).`,
         response.status === 408 || response.status === 429 || response.status >= 500);
     } catch (error) {

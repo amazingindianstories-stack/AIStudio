@@ -97,7 +97,9 @@ class PrefixedS3AdapterTests(SimpleTestCase):
         self.assertEqual(parsed.path, '/' + PREFIX + 'uploads/image-reference/a-b')
         query = parse_qs(parsed.query)
         self.assertEqual(query['X-Amz-Expires'], ['86400'])
-        self.assertIn('content-type', query['X-Amz-SignedHeaders'][0])
+        signed = query['X-Amz-SignedHeaders'][0].split(';')
+        self.assertIn('content-type', signed)
+        self.assertIn('if-none-match', signed, 'create-only: the URL cannot overwrite a verified object')
         for unsafe in (url.replace('https://', 'http://'), url.replace(BUCKET, 'other-bucket'),
                        url.replace('.amazonaws.com', '.amazonaws.com:444'), 'https://storage.googleapis.com/upload?id=x'):
             with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):

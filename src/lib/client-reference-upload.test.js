@@ -189,7 +189,8 @@ test('S3 sessions send the whole file in one presigned PUT, retried whole, then 
     assert.equal(options.method, 'PUT');
     assert.equal(options.credentials, 'omit');
     assert.equal(options.redirect, 'error');
-    assert.deepEqual(options.headers, { 'Content-Type': 'video/quicktime' }, 'no Content-Range: S3 takes the whole object');
+    assert.deepEqual(options.headers, { 'Content-Type': 'video/quicktime', 'If-None-Match': '*' },
+      'create-only, and no Content-Range: S3 takes the whole object');
     assert.equal(options.body, file);
   }
   assert.deepEqual(progress.map(value => value.state), ['uploading', 'verifying', 'ready']);
@@ -212,4 +213,17 @@ test('S3 sessions accept only an S3 virtual host and stop on a refused signature
     return reply(403);
   } }), /Storage rejected the upload \(403\)/);
   assert.equal(puts, 1, 'an expired or refused signature is not retried');
+});
+
+test('an S3 412 means an earlier PUT already stored the object, so the upload goes on to finalize', async () => {
+  const calls = [];
+  const result = await uploadFileDirect(file, 'video-reference', { retryDelayMs: 0, fetchImpl: async (url, options) => {
+    calls.push(url === s3Session.uploadUrl ? 'put' : url);
+    if (url === '/api/uploads/init') return reply(200, s3Session);
+    if (url.endsWith('/finalize')) return reply(200, ready);
+    if (calls.filter(call => call === 'put').length === 1) throw new TypeError('Failed to fetch');
+    return reply(412);
+  } });
+  assert.equal(result.ref, ready.ref);
+  assert.deepEqual(calls, ['/api/uploads/init', 'put', 'put', `/api/uploads/${s3Session.uploadId}/finalize`]);
 });

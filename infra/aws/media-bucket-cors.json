@@ -9,7 +9,7 @@
         "https://aistudio-v1-git-main-amazing-indian-stories.vercel.app"
       ],
       "AllowedMethods": ["GET", "PUT", "HEAD"],
-      "AllowedHeaders": ["Content-Type", "Range"],
+      "AllowedHeaders": ["Content-Type", "Range", "If-None-Match"],
       "ExposeHeaders": ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag"],
       "MaxAgeSeconds": 3600
     }
