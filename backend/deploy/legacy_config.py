@@ -83,6 +83,16 @@ AGENT_KEYS = frozenset({'GOOGLE_API_KEY'}) | VERTEX_KEYS
 AGENT_DENIED = (MCP_DENIED - AGENT_KEYS) | set(WEB_PUSH_KEYS) | {'VEEVEE_PORTRAIT_LIFECYCLE', 'VEEVEE_MANAGED_PORTRAITS',
                                                                  'VEEVEE_INGRESS_SECRET', 'PORT'}
 AGENT_SERVICE_KEYS = ('MCP_QUOTE_SECRET', 'VEEVEE_AGENT_WORKER_SLOTS')
+# Media on S3 while GCS is unavailable (GCP project suspended, 2026-12-09), from Railway service variables on every
+# service. VEEVEE_MEDIA_S3=primary makes VEEVEE_MEDIA_S3_BUCKET the media store; =fallback keeps GCS primary and reads
+# what GCS lacks from that bucket (the way back, until the S3 objects are copied to GCS). Writes stay under
+# VEEVEE_MEDIA_PREFIX, so they never touch the bucket's older top-level objects and keep their names in GCS. Unset,
+# media stays on GCS exactly as before, so unsetting is the rollback. The AWS key pair reaches only while it is set.
+MEDIA_S3_SWITCH = 'VEEVEE_MEDIA_S3'
+MEDIA_S3_MODES = ('primary', 'fallback')
+AWS_CREDENTIAL_KEYS = ('AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY')
+S3_BUCKET = re.compile(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]')
+AWS_REGION = re.compile(r'[a-z]{2}(?:-[a-z]+)+-[0-9]')
 # KLING_API_HOST may only name a Kling API origin (the key is sent there); see apps.generation.providers.kling.
 KLING_HOST = re.compile(r'https://(?:[a-z0-9-]+\.)+klingai\.com/?')
 
@@ -227,7 +237,28 @@ def _agent(env, out):
 
 def translate(component, env):
     """Return the complete, allowlisted environment for ``component``."""
-    return _pooled(component, env, _vertex(component, env, _translate(component, env)))
+    return _pooled(component, env, _media_s3(env, _vertex(component, env, _translate(component, env))))
+
+
+def _media_s3(env, out):
+    """``VEEVEE_MEDIA_S3`` points every service's media at the S3 bucket (``primary``) or adds it as the read fallback
+    behind GCS (``fallback``); a service with the switch on but no bucket, region, key pair or media prefix refuses to
+    start. Unset, nothing changes."""
+    mode = env.get(MEDIA_S3_SWITCH)
+    if not mode:
+        return out
+    need(mode in MEDIA_S3_MODES, MEDIA_S3_SWITCH + ' must be primary or fallback')
+    bucket, region = env.get('VEEVEE_MEDIA_S3_BUCKET', ''), env.get('VEEVEE_MEDIA_S3_REGION') or 'us-east-1'
+    need(S3_BUCKET.fullmatch(bucket), MEDIA_S3_SWITCH + ' needs VEEVEE_MEDIA_S3_BUCKET naming an S3 bucket')
+    need(AWS_REGION.fullmatch(region), 'VEEVEE_MEDIA_S3_REGION must name an AWS region')
+    need(all(env.get(key) for key in AWS_CREDENTIAL_KEYS), MEDIA_S3_SWITCH + ' needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY on this service')
+    need(out.get('VEEVEE_MEDIA_PREFIX'), MEDIA_S3_SWITCH + ' needs a media prefix, so writes never reach the bucket root')
+    out = {**out, 'AWS_S3_BUCKET_NAME': bucket, 'AWS_REGION': region, **{key: env[key] for key in AWS_CREDENTIAL_KEYS}}
+    if mode == 'primary':
+        out['VEEVEE_MEDIA_BACKEND'] = 's3'
+    else:
+        out['GCS_MIGRATION_READ_FALLBACK'] = '1'
+    return out
 
 
 def _vertex(component, env, out):

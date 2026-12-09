@@ -115,6 +115,7 @@ reader.
 | `scripts/dev/` | Disposable test database runner, the browser harness and the MCP harness |
 | `depth-worker/` | GPU depth worker |
 | `infra/gcp/` | Media bucket CORS and lifecycle configuration |
+| `infra/aws/` | S3 media bucket (GCS outage fallback): switch, IAM policy, CORS and the way back |
 | `infra/pgbouncer/` | Connection pooler image, configuration template and one-time login-lookup SQL |
 | `docs/` | This documentation |
 

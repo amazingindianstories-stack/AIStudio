@@ -170,3 +170,60 @@ test('a verification that never finishes fails once the verify window ends', asy
       return ++storage === 1 ? reply(308, {}, 'bytes=0-8388607') : reply(201);
     } }), (error) => error.code === 'UPLOAD_VERIFYING');
 });
+
+const s3Session = { ...session, uploadProtocol: 'single-put', chunkBytes: file.size,
+  uploadUrl: 'https://ais-film-platform-media.s3.amazonaws.com/ns/uploads/video-reference/key?X-Amz-Signature=x' };
+
+test('S3 sessions send the whole file in one presigned PUT, retried whole, then finalize', async () => {
+  const puts = [], progress = [];
+  const result = await uploadFileDirect(file, 'video-reference', { retryDelayMs: 0, fetchImpl: async (url, options) => {
+    if (url === '/api/uploads/init') return reply(200, s3Session);
+    if (url.endsWith('/finalize')) return reply(200, ready);
+    puts.push([url, options]);
+    return puts.length === 1 ? reply(503) : reply(200);
+  }, onProgress: (value) => progress.push(value) });
+  assert.equal(result.ref, ready.ref);
+  assert.equal(puts.length, 2);
+  for (const [url, options] of puts) {
+    assert.equal(url, s3Session.uploadUrl);
+    assert.equal(options.method, 'PUT');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    assert.deepEqual(options.headers, { 'Content-Type': 'video/quicktime', 'If-None-Match': '*' },
+      'create-only, and no Content-Range: S3 takes the whole object');
+    assert.equal(options.body, file);
+  }
+  assert.deepEqual(progress.map(value => value.state), ['uploading', 'verifying', 'ready']);
+});
+
+test('S3 sessions accept only an S3 virtual host and stop on a refused signature', async () => {
+  for (const uploadUrl of ['https://storage.googleapis.com/session', 'https://attacker.example/x.s3.amazonaws.com',
+    'https://bucket.s3.amazonaws.com.attacker.example/x', 'http://bucket.s3.amazonaws.com/x']) {
+    let puts = 0;
+    await assert.rejects(uploadFileDirect(file, 'video-reference', { fetchImpl: async (_url, options) => {
+      if (options.method === 'PUT') puts++;
+      return reply(200, { ...s3Session, uploadUrl });
+    } }), /unsafe storage URL/);
+    assert.equal(puts, 0);
+  }
+  let puts = 0;
+  await assert.rejects(uploadFileDirect(file, 'video-reference', { retryDelayMs: 0, fetchImpl: async (url) => {
+    if (url === '/api/uploads/init') return reply(200, s3Session);
+    puts++;
+    return reply(403);
+  } }), /Storage rejected the upload \(403\)/);
+  assert.equal(puts, 1, 'an expired or refused signature is not retried');
+});
+
+test('an S3 412 means an earlier PUT already stored the object, so the upload goes on to finalize', async () => {
+  const calls = [];
+  const result = await uploadFileDirect(file, 'video-reference', { retryDelayMs: 0, fetchImpl: async url => {
+    calls.push(url === s3Session.uploadUrl ? 'put' : url);
+    if (url === '/api/uploads/init') return reply(200, s3Session);
+    if (url.endsWith('/finalize')) return reply(200, ready);
+    if (calls.filter(call => call === 'put').length === 1) throw new TypeError('Failed to fetch');
+    return reply(412);
+  } });
+  assert.equal(result.ref, ready.ref);
+  assert.deepEqual(calls, ['/api/uploads/init', 'put', 'put', `/api/uploads/${s3Session.uploadId}/finalize`]);
+});
