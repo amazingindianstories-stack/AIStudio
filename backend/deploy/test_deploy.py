@@ -349,6 +349,20 @@ class LegacyConfigTests(SimpleTestCase):
                                                              'VEEVEE_MEDIA_S3_REGION': 'us-east-1'})
                 self.assertEqual(fallback, {**gcs, **added, 'VEEVEE_MEDIA_BACKEND': 'gcs', 'GCS_MIGRATION_READ_FALLBACK': '1'})
 
+    def test_the_media_copy_runs_on_the_service_credentials_and_leaves_no_credential_file(self):
+        from deploy import media_copy
+        s3 = {'VEEVEE_MEDIA_S3': 'primary', 'VEEVEE_MEDIA_S3_BUCKET': 'ais-film-platform-media',
+              'AWS_ACCESS_KEY_ID': 'AKIAFIXTURE', 'AWS_SECRET_ACCESS_KEY': 'fixture-secret'}
+        with mock.patch.dict(os.environ, {**self.worker_env('generation'), **s3}, clear=True):
+            env, directory = media_copy.build_environment(dict(os.environ))
+        try:
+            self.assertEqual((env['AWS_S3_BUCKET_NAME'], env['GCP_MEDIA_BUCKET']), ('ais-film-platform-media', 'aistudio-media-bucket'))
+            self.assertEqual(stat.S_IMODE(os.stat(env['GOOGLE_APPLICATION_CREDENTIALS']).st_mode), 0o600)
+            self.assertNotIn('GCP_ADC_JSON', env)
+        finally:
+            import shutil
+            shutil.rmtree(directory)
+
     def test_the_media_s3_switch_refuses_to_start_half_configured(self):
         s3 = {'VEEVEE_MEDIA_S3': 'primary', 'VEEVEE_MEDIA_S3_BUCKET': 'ais-film-platform-media',
               'AWS_ACCESS_KEY_ID': 'AKIAFIXTURE', 'AWS_SECRET_ACCESS_KEY': 'fixture-secret'}

@@ -29,6 +29,29 @@ class InvalidMediaRangeError(ValueError):
     pass
 
 
+class MediaUnavailableError(OSError):
+    """A read-only fallback store is unreachable; callers see a fast failure instead of a hung read."""
+
+
+class FailFast:
+    """After a read fails for any reason but "not found", refuse further reads for ``seconds`` instead of letting
+    each one wait out its own timeout. A missing object is a healthy answer and never trips it."""
+    def __init__(self, seconds=30, clock=None):
+        import time
+        self.seconds, self.clock, self.until = seconds, clock or time.monotonic, 0.0
+
+    def call(self, operation):
+        if self.clock() < self.until:
+            raise MediaUnavailableError('Read-only media store is paused after a failure.')
+        try:
+            return operation()
+        except MediaNotFoundError:
+            raise
+        except Exception:
+            self.until = self.clock() + self.seconds
+            raise
+
+
 def attachment_disposition(filename):
     """One safe header for cloud overrides and local attachment responses."""
     if not isinstance(filename, str) or not filename:
@@ -625,17 +648,55 @@ def validate_s3_upload_uri(uri, adapter):
     return uri
 
 
-def _s3_client(region):
+def _s3_client(region, *, connect_timeout=15, read_timeout=15, max_attempts=2):
     import boto3
     from botocore.config import Config
     # SigV4 on the bucket's virtual host: the authority browsers, providers and the upload checks expect.
-    return boto3.client('s3', region_name=region, config=Config(connect_timeout=15, read_timeout=15,
-        retries={'max_attempts':2}, signature_version='s3v4', s3={'addressing_style':'virtual'}))
+    return boto3.client('s3', region_name=region, config=Config(connect_timeout=connect_timeout, read_timeout=read_timeout,
+        retries={'max_attempts':max_attempts}, signature_version='s3v4', s3={'addressing_style':'virtual'}))
 
 
 def _s3_adapter(bucket, region, prefix):
     client = _s3_client(region or 'us-east-1')
     return PrefixedS3Adapter(client, bucket, prefix=prefix) if prefix else S3Adapter(client, bucket)
+
+
+class ReadOnlyS3Adapter(S3Adapter):
+    """The S3 bucket as a read fallback behind GCS (objects written while S3 was the store).
+
+    Every mutating method refuses before any request, so nothing a request or worker does can write to or delete from
+    the bucket while it is only a fallback. Reads fail fast: short client timeouts with one retry, and a ``FailFast``
+    pause after an outage instead of a stall on every GCS miss."""
+    CONNECT_TIMEOUT, READ_TIMEOUT, RETRIES = 3, 8, 1
+
+    def __init__(self, client, bucket, *, breaker=None, **kwargs):
+        super().__init__(client, bucket, **kwargs)
+        self.breaker = breaker or FailFast()
+
+    def open(self, key, range_header=None):
+        return self.breaker.call(lambda: super(ReadOnlyS3Adapter, self).open(key, range_header))
+
+    def exists(self, key):
+        return self.breaker.call(lambda: super(ReadOnlyS3Adapter, self).exists(key))
+
+    def upload_metadata(self, key):
+        return self.breaker.call(lambda: super(ReadOnlyS3Adapter, self).upload_metadata(key))
+
+    def _refuse(self, *args, **kwargs):
+        raise PermissionError('The S3 read fallback is read-only.')
+
+    put = put_create_only = put_stream = delete = signed_upload_url = _refuse
+    create_resumable_upload_session = begin_reference_upload = _refuse
+
+
+class ReadOnlyPrefixedS3Adapter(PrefixedStorage, ReadOnlyS3Adapter):
+    """``ReadOnlyS3Adapter`` under the media prefix; PrefixedStorage's write wrappers reach the refusals above."""
+
+
+def _s3_read_fallback(bucket, region, prefix):
+    client = _s3_client(region or 'us-east-1', connect_timeout=ReadOnlyS3Adapter.CONNECT_TIMEOUT,
+                        read_timeout=ReadOnlyS3Adapter.READ_TIMEOUT, max_attempts=ReadOnlyS3Adapter.RETRIES)
+    return ReadOnlyPrefixedS3Adapter(client, bucket, prefix=prefix) if prefix else ReadOnlyS3Adapter(client, bucket)
 
 
 class StorageService:
@@ -844,8 +905,9 @@ def configured_storage():
             primary = GCSAdapter(client, config['bucket'], cdn_url=config.get('cdn_url', ''),**signing)
         fallback = GCSAdapter(client, config['fallback_bucket'],**signing) if config.get('fallback_bucket') else None
         if config.get('legacy_s3_bucket'):
-            # Objects written while S3 was primary carry the same prefixed names, so read them the same way.
-            legacy = _s3_adapter(config['legacy_s3_bucket'], config.get('legacy_s3_region'), config.get('prefix'))
+            # Objects written while S3 was primary carry the same prefixed names, so read them the same way. The
+            # bucket is only ever read here, and a slow or unreachable S3 must not stall every GCS miss.
+            legacy = _s3_read_fallback(config['legacy_s3_bucket'], config.get('legacy_s3_region'), config.get('prefix'))
             if fallback:
                 fallback = StorageService(fallback,legacy)
             else:
