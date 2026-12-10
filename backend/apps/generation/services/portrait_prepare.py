@@ -11,6 +11,7 @@ import time
 
 from django.conf import settings
 
+from apps.admin_dashboard.models import AppSetting
 from apps.assets import managed_pool
 from apps.assets.models import ManagedPortraitAsset, ManagedPortraitPin, ManagedPortraitWait
 from apps.generation.model_registry import is_provider_model
@@ -73,6 +74,7 @@ def prepare(item, *, storage=None, client=None, now=None):
     storage = storage or get_storage()
     worst = managed_pool.ready(None)
     slot_wait = False
+    unseen = True
     videos = video_portraits(item)
     if any(row.status == 'FAILED' for row in videos.values()):
         return managed_pool.failed(managed_pool.PORTRAIT_UNPREPARED + managed_pool.NOT_CHARGED, 'portrait_rejected')
@@ -90,6 +92,7 @@ def prepare(item, *, storage=None, client=None, now=None):
                 return outcome
             worst = _reported(worst, outcome)
             slot_wait = slot_wait or outcome.reason in SLOT_WAITS
+        unseen = bool(videos or reference_video_keys(item))
         clips = video_clips(item, storage, videos)
         if clips is None:       # the frame extractor is busy: look at the clips again shortly
             return managed_pool.wait('portrait_registering', 2000)
@@ -104,6 +107,9 @@ def prepare(item, *, storage=None, client=None, now=None):
         # The object is gone from storage and will not come back: waiting cannot help, so the job fails now, uncharged.
         logger.warning('reference media is missing from storage; failing generation %s', item.id, exc_info=True)
         return managed_pool.failed(managed_pool.PORTRAIT_REFERENCE_MISSING, 'portrait_reference_missing')
+    except Exception:
+        slot_wait = slot_wait or unseen
+        raise
     finally:
         managed_pool.settle_queue(item.id, slot_wait)
     return worst
@@ -224,35 +230,30 @@ def wait_started(generation_id, reason, now):
     """When the job's wait limit started counting. A wait for a registered asset to finish processing is bounded by the
     asset's own processing limit instead: it never counts, and the job's clock starts again when that wait ends."""
     row, _ = ManagedPortraitWait.objects.get_or_create(generation_id=generation_id, defaults={'started_at': now, 'reason': reason})
-    if row.reason.startswith(ERROR_PREFIX) and not reason.startswith(ERROR_PREFIX):
-        ManagedPortraitWait.objects.filter(generation_id=generation_id).update(reason=reason)      # preparing works again: no error streak
     if reason != 'portrait_processing':
         return row.started_at
     ManagedPortraitWait.objects.filter(generation_id=generation_id).update(started_at=now)
     return now
 
 
-ERROR_PREFIX = 'portrait_error:'
+ERROR_KEY = 'portraitPrepareErrorSince:'
 
 
-def record_error(generation_id, now):
-    """Count one more unexpected preparation failure of this job (kept in its wait row, whose reason is ``portrait_error:<n>``);
-    returns the streak. It ends when preparing works again (``wait_started``) or the job finishes (``clear_wait``)."""
-    row, created = ManagedPortraitWait.objects.get_or_create(generation_id=generation_id, defaults={'started_at': now, 'reason': ERROR_PREFIX + '1'})
-    if created:
-        return 1
-    attempts = error_attempts(generation_id) + 1
-    ManagedPortraitWait.objects.filter(generation_id=generation_id).update(reason=ERROR_PREFIX + str(attempts))
-    return attempts
+def error_started(generation_id, now):
+    """When this job's current streak of unexpected preparation errors began. Kept in its own settings row so the job's wait
+    row (its overall wait limit and its place in the slot queue) stays as it is. The streak ends when preparing works again
+    (``clear_error``) or the job finishes (``clear_wait``); the janitor drops rows of jobs that are no longer queued."""
+    row, _ = AppSetting.objects.get_or_create(key=ERROR_KEY + str(generation_id), defaults={'value': str(now), 'updated_at': now})
+    return row.updated_at
 
 
-def error_attempts(generation_id):
-    reason = ManagedPortraitWait.objects.filter(generation_id=generation_id).values_list('reason', flat=True).first() or ''
-    return int(reason[len(ERROR_PREFIX):] or 0) if reason.startswith(ERROR_PREFIX) and reason[len(ERROR_PREFIX):].isdigit() else 0
+def clear_error(generation_id):
+    AppSetting.objects.filter(key=ERROR_KEY + str(generation_id)).delete()
 
 
 def clear_wait(generation_id):
     ManagedPortraitWait.objects.filter(generation_id=generation_id).delete()
+    clear_error(generation_id)
 
 
 def check_ready():

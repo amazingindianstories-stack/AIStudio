@@ -22,7 +22,8 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
 from django.db import connection, transaction
-from django.db.models import F, Q
+from django.db.models import F, Q, TextField, Value
+from django.db.models.functions import Cast, Concat
 
 from apps.integrations.transport import HttpTransport
 
@@ -756,6 +757,10 @@ def janitor(*, client=None, now=None):
     report['pins_released'] += orphan.delete()[0] + release_upload_pins()
     # A wait row of a generation that is no longer queued must not hold a place in the queue.
     ManagedPortraitWait.objects.exclude(generation_id__in=Generation.objects.filter(status='queued').values('id')).delete()
+    from apps.admin_dashboard.models import AppSetting
+    from apps.generation.services.portrait_prepare import ERROR_KEY
+    queued_keys = Generation.objects.filter(status='queued').annotate(key=Concat(Value(ERROR_KEY), Cast('id', TextField()), output_field=TextField())).values('key')
+    AppSetting.objects.filter(key__startswith=ERROR_KEY).exclude(key__in=queued_keys).delete()
     with transaction.atomic():
         _locked()
         pinned = ManagedPortraitPin.objects.values('asset_id')
