@@ -81,6 +81,10 @@ PORTRAIT_UNAVAILABLE = "We couldn't prepare a portrait from one of your referenc
 PORTRAIT_MISSING = 'The portrait disappeared while preparing. Try again.'
 PORTRAIT_BUSY = ('Portrait storage stayed busy for {minutes} minutes, so this generation was stopped.' + NOT_CHARGED.replace('submitted, so this', 'submitted, so it')
                  + ' Try again shortly.')
+PORTRAIT_REFERENCE_MISSING = ('A reference image or video is no longer available in storage, so this generation was stopped.'
+                              + NOT_CHARGED.replace('submitted, so this', 'submitted, so it') + ' Upload it again, or remove it from the references, and try again.')
+PORTRAIT_ERROR = ('Something went wrong on our side while preparing your references, so this generation was stopped.'
+                  + NOT_CHARGED.replace('submitted, so this', 'submitted, so it') + ' Retry it; if it keeps failing, let the team know.')
 PORTRAIT_STILL_PROCESSING = ('The portrait service was still processing a portrait when its time ran out, so this generation was stopped.'
                              + NOT_CHARGED.replace('submitted, so this', 'submitted, so it') + ' Try again shortly.')
 

@@ -15,6 +15,7 @@ from apps.assets import managed_pool
 from apps.assets.models import ManagedPortraitAsset, ManagedPortraitPin, ManagedPortraitWait
 from apps.generation.model_registry import is_provider_model
 from apps.media.keys import media_key_from_ref
+from apps.media.storage import MediaNotFoundError
 
 logger = logging.getLogger('veevee.portraits')
 WAITING_STATUS = 'PORTRAIT_WAITING'
@@ -30,6 +31,7 @@ MESSAGES = {
     'portrait_processing': 'Preparing portraits...',
     'portrait_uncertain': 'Confirming a portrait...',
     'portrait_deleting': 'Making room for your portrait...',
+    'portrait_error': 'Preparing portraits - something went wrong, trying again...',
 }
 
 
@@ -98,6 +100,10 @@ def prepare(item, *, storage=None, client=None, now=None):
                 return outcome
             worst = _reported(worst, outcome)
             slot_wait = slot_wait or outcome.reason in SLOT_WAITS
+    except MediaNotFoundError:
+        # The object is gone from storage and will not come back: waiting cannot help, so the job fails now, uncharged.
+        logger.warning('reference media is missing from storage; failing generation %s', item.id, exc_info=True)
+        return managed_pool.failed(managed_pool.PORTRAIT_REFERENCE_MISSING, 'portrait_reference_missing')
     finally:
         managed_pool.settle_queue(item.id, slot_wait)
     return worst
@@ -218,10 +224,31 @@ def wait_started(generation_id, reason, now):
     """When the job's wait limit started counting. A wait for a registered asset to finish processing is bounded by the
     asset's own processing limit instead: it never counts, and the job's clock starts again when that wait ends."""
     row, _ = ManagedPortraitWait.objects.get_or_create(generation_id=generation_id, defaults={'started_at': now, 'reason': reason})
+    if row.reason.startswith(ERROR_PREFIX) and not reason.startswith(ERROR_PREFIX):
+        ManagedPortraitWait.objects.filter(generation_id=generation_id).update(reason=reason)      # preparing works again: no error streak
     if reason != 'portrait_processing':
         return row.started_at
     ManagedPortraitWait.objects.filter(generation_id=generation_id).update(started_at=now)
     return now
+
+
+ERROR_PREFIX = 'portrait_error:'
+
+
+def record_error(generation_id, now):
+    """Count one more unexpected preparation failure of this job (kept in its wait row, whose reason is ``portrait_error:<n>``);
+    returns the streak. It ends when preparing works again (``wait_started``) or the job finishes (``clear_wait``)."""
+    row, created = ManagedPortraitWait.objects.get_or_create(generation_id=generation_id, defaults={'started_at': now, 'reason': ERROR_PREFIX + '1'})
+    if created:
+        return 1
+    attempts = error_attempts(generation_id) + 1
+    ManagedPortraitWait.objects.filter(generation_id=generation_id).update(reason=ERROR_PREFIX + str(attempts))
+    return attempts
+
+
+def error_attempts(generation_id):
+    reason = ManagedPortraitWait.objects.filter(generation_id=generation_id).values_list('reason', flat=True).first() or ''
+    return int(reason[len(ERROR_PREFIX):] or 0) if reason.startswith(ERROR_PREFIX) and reason[len(ERROR_PREFIX):].isdigit() else 0
 
 
 def clear_wait(generation_id):
