@@ -13,6 +13,13 @@ Every production step below needs explicit owner approval.
   the job waits (`PORTRAIT_WAITING`, card shows the reason) up to `portraitQueueWaitMinutes` (15),
   then fails **without any paid submission** ("Portrait storage stayed busy"). Time an asset spends processing at
   BytePlus counts only against its own processing limit, and the wait limit starts again when that wait ends.
+- A reference image missing from storage (`MediaNotFoundError`) fails the job at once, not charged
+  (`PORTRAIT_REFERENCE_MISSING`). Any other preparation error is logged with its traceback and retried every 15 s for
+  up to `executor.PORTRAIT_ERROR_RETRY_MS` (2 minutes) from the first error of the current streak, then fails, not
+  charged (`PORTRAIT_ERROR`), never with the "busy" text. The streak is kept in an `AppSetting` row
+  (`portraitPrepareErrorSince:<id>`), so the job keeps its place in the slot queue; it ends when preparation works
+  again or the job finishes, and the janitor drops rows of jobs no longer queued. Regression tests:
+  `apps/assets/test_portrait_prepare_errors.py`.
 - ACTIVE assets are re-confirmed with BytePlus (unbilled GetAsset) at most 60 s before a submission,
   and after any failed job; a vanished asset is registered again automatically.
 - The Portrait Gallery (v2) is one shared, flat grid: artists upload one or many images or short videos (they are

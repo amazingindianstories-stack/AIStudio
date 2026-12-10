@@ -11,10 +11,12 @@ import time
 
 from django.conf import settings
 
+from apps.admin_dashboard.models import AppSetting
 from apps.assets import managed_pool
 from apps.assets.models import ManagedPortraitAsset, ManagedPortraitPin, ManagedPortraitWait
 from apps.generation.model_registry import is_provider_model
 from apps.media.keys import media_key_from_ref
+from apps.media.storage import MediaNotFoundError
 
 logger = logging.getLogger('veevee.portraits')
 WAITING_STATUS = 'PORTRAIT_WAITING'
@@ -30,6 +32,7 @@ MESSAGES = {
     'portrait_processing': 'Preparing portraits...',
     'portrait_uncertain': 'Confirming a portrait...',
     'portrait_deleting': 'Making room for your portrait...',
+    'portrait_error': 'Preparing portraits - something went wrong, trying again...',
 }
 
 
@@ -71,6 +74,7 @@ def prepare(item, *, storage=None, client=None, now=None):
     storage = storage or get_storage()
     worst = managed_pool.ready(None)
     slot_wait = False
+    unseen = True
     videos = video_portraits(item)
     if any(row.status == 'FAILED' for row in videos.values()):
         return managed_pool.failed(managed_pool.PORTRAIT_UNPREPARED + managed_pool.NOT_CHARGED, 'portrait_rejected')
@@ -88,6 +92,7 @@ def prepare(item, *, storage=None, client=None, now=None):
                 return outcome
             worst = _reported(worst, outcome)
             slot_wait = slot_wait or outcome.reason in SLOT_WAITS
+        unseen = bool(videos or reference_video_keys(item))
         clips = video_clips(item, storage, videos)
         if clips is None:       # the frame extractor is busy: look at the clips again shortly
             return managed_pool.wait('portrait_registering', 2000)
@@ -98,6 +103,13 @@ def prepare(item, *, storage=None, client=None, now=None):
                 return outcome
             worst = _reported(worst, outcome)
             slot_wait = slot_wait or outcome.reason in SLOT_WAITS
+    except MediaNotFoundError:
+        # The object is gone from storage and will not come back: waiting cannot help, so the job fails now, uncharged.
+        logger.warning('reference media is missing from storage; failing generation %s', item.id, exc_info=True)
+        return managed_pool.failed(managed_pool.PORTRAIT_REFERENCE_MISSING, 'portrait_reference_missing')
+    except Exception:
+        slot_wait = slot_wait or unseen
+        raise
     finally:
         managed_pool.settle_queue(item.id, slot_wait)
     return worst
@@ -224,8 +236,24 @@ def wait_started(generation_id, reason, now):
     return now
 
 
+ERROR_KEY = 'portraitPrepareErrorSince:'
+
+
+def error_started(generation_id, now):
+    """When this job's current streak of unexpected preparation errors began. Kept in its own settings row so the job's wait
+    row (its overall wait limit and its place in the slot queue) stays as it is. The streak ends when preparing works again
+    (``clear_error``) or the job finishes (``clear_wait``); the janitor drops rows of jobs that are no longer queued."""
+    row, _ = AppSetting.objects.get_or_create(key=ERROR_KEY + str(generation_id), defaults={'value': str(now), 'updated_at': now})
+    return row.updated_at
+
+
+def clear_error(generation_id):
+    AppSetting.objects.filter(key=ERROR_KEY + str(generation_id)).delete()
+
+
 def clear_wait(generation_id):
     ManagedPortraitWait.objects.filter(generation_id=generation_id).delete()
+    clear_error(generation_id)
 
 
 def check_ready():

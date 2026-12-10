@@ -22,6 +22,7 @@ from . import portrait_prepare
 from .heartbeat import LeaseHeartbeat
 
 logger = logging.getLogger('veevee.generation')
+PORTRAIT_ERROR_RETRY_MS = 2 * 60 * 1000     # unexpected portrait preparation errors retry (15 s apart) this long from the streak's first, then the job fails, uncharged
 
 
 class ReceiptPersistenceError(RuntimeError):
@@ -347,8 +348,12 @@ def _prepare_portraits(item, owner):
     try:
         outcome = portrait_prepare.prepare(item)
     except Exception:
-        logger.error('portrait preparation failed; job stays queued for retry')
-        outcome = managed_pool.wait('portrait_error', 15000)
+        failing_ms = now - portrait_prepare.error_started(item.id, now)
+        logger.exception('portrait preparation failed for generation %s (failing for %s of %s s)', item.id, failing_ms // 1000, PORTRAIT_ERROR_RETRY_MS // 1000)
+        outcome = (managed_pool.failed(managed_pool.PORTRAIT_ERROR, 'portrait_error') if failing_ms >= PORTRAIT_ERROR_RETRY_MS
+                   else managed_pool.wait('portrait_error', 15000))
+    else:
+        portrait_prepare.clear_error(item.id)
     if outcome.kind == 'ready':
         portrait_prepare.clear_wait(item.id)
         if item.provider_status == portrait_prepare.WAITING_STATUS:
@@ -356,7 +361,9 @@ def _prepare_portraits(item, owner):
                                                                    updated_at=max(now, item.updated_at + 1))
         return None
     if outcome.kind == 'wait':
-        started = portrait_prepare.wait_started(item.id, outcome.reason, now)
+        # Unexpected errors are bounded by PORTRAIT_ERROR_RETRY_MS, never by the pool wait limit (which would call them "busy").
+        errored = outcome.reason == 'portrait_error'
+        started = now if errored else portrait_prepare.wait_started(item.id, outcome.reason, now)
         limit = managed_pool.setting_values()['portraitQueueWaitMinutes'] * 60 * 1000
         if now - started <= limit:
             message = portrait_prepare.MESSAGES.get(outcome.reason, 'Preparing portraits…')
