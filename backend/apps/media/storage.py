@@ -34,8 +34,9 @@ class MediaUnavailableError(OSError):
 
 
 class FailFast:
-    """After a read fails for any reason but "not found", refuse further reads for ``seconds`` instead of letting
-    each one wait out its own timeout. A missing object is a healthy answer and never trips it."""
+    """After a read fails for any reason but "not found" or an unsatisfiable range, refuse further reads for ``seconds``
+    instead of letting each one wait out its own timeout. A missing object or a bad client range is a healthy answer
+    and never trips it."""
     def __init__(self, seconds=30, clock=None):
         import time
         self.seconds, self.clock, self.until = seconds, clock or time.monotonic, 0.0
@@ -45,7 +46,7 @@ class FailFast:
             raise MediaUnavailableError('Read-only media store is paused after a failure.')
         try:
             return operation()
-        except MediaNotFoundError:
+        except (MediaNotFoundError, InvalidMediaRangeError):
             raise
         except Exception:
             self.until = self.clock() + self.seconds

@@ -15,7 +15,7 @@ from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from apps.authentication.models import User
 from . import s3_to_gcs
 from .models import UploadSession
-from .storage import (FailFast, GCSAdapter, MediaNotFoundError, MediaUnavailableError, PrefixedS3Adapter,
+from .storage import (FailFast, GCSAdapter, InvalidMediaRangeError, MediaNotFoundError, MediaUnavailableError, PrefixedS3Adapter,
                       ReadOnlyPrefixedS3Adapter, ReadOnlyS3Adapter, StorageService, configured_storage)
 from .test_s3_storage import BUCKET, FIXTURE_KEYS, PNG, PREFIX, FakeS3, client_error
 from .uploads import UploadError, cancel_upload, finalize_upload, initialize_upload, upload_status
@@ -103,6 +103,21 @@ class ReadOnlyS3AdapterTests(SimpleTestCase):
         with self.assertRaises(MediaUnavailableError):
             adapter.exists('generations/b.png')
         self.assertEqual(Down.asked, asked)
+
+    def test_an_unsatisfiable_range_on_an_s3_only_object_does_not_pause_the_fallback(self):
+        class MissingPrimary:
+            def open(self, key, range_header=None):
+                raise MediaNotFoundError(key)
+        self.client.objects[PREFIX + 'generations/s3-only.png'] = (PNG, 'image/png')
+        self.client.objects[PREFIX + 'generations/empty.png'] = (b'', 'image/png')
+        storage = StorageService(MissingPrimary(), self.adapter)
+        for key, range_header in (('generations/s3-only.png', 'bytes=999999999999-'),
+                                  ('generations/empty.png', 'bytes=0-')):
+            with self.subTest(key), self.assertRaises(InvalidMediaRangeError):
+                storage.open(key, range_header)
+        self.assertEqual(storage.read('generations/s3-only.png'), PNG)
+        media = storage.open('generations/s3-only.png', 'bytes=0-3')
+        self.assertEqual((media.status, b''.join(media.stream)), (206, PNG[:4]))
 
     def test_the_configured_fallback_is_read_only_with_short_timeouts(self):
         for config, expected in (({'prefix': PREFIX}, ReadOnlyPrefixedS3Adapter), ({'prefix': ''}, ReadOnlyS3Adapter)):

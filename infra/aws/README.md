@@ -71,7 +71,13 @@ names are identical in both stores (`PrefixedStorage`), so the move changes no d
    GCS lacks is read from S3 by the same name, and an unreachable S3 fails fast (3 s connect, 8 s read, one retry, then a
    30 s pause) instead of stalling every miss. The S3 bucket is never written or deleted through the fallback. An
    upload begun on S3 (a one-hour presigned PUT) finalizes against the fallback and is cancelled without a GCS call.
-3. **Delta copy** once the last service has switched, to catch objects the S3-primary services wrote during the rollout.
-4. Unset `VEEVEE_MEDIA_S3` and the AWS variables only after GCS has served everything for a while, and leave the S3
-   objects in place. Rolling back to S3 (`VEEVEE_MEDIA_S3=primary`) does not show objects written to GCS since the
-   switch: S3 as primary has no GCS fallback.
+   While the API is still S3-primary, media that already-switched workers wrote to GCS returns 404 through it (S3 as
+   primary has no GCS fallback), so switch the API right after the workers to keep that window short.
+3. **Delta copy** once the last service has switched, to catch objects the S3-primary services wrote during the rollout,
+   then repeat it after the one-hour presigned-upload window following the last service switch has passed: bytes for a
+   presigned PUT the S3-primary API issued can land in S3 until then. Repeat until a dry-run pass (no `--execute`)
+   reports no `would_copy` or `failed` objects.
+4. Before unsetting `VEEVEE_MEDIA_S3` (removing the S3 fallback), repeat the delta copy again until a dry-run pass (no
+   `--execute`) reports no `would_copy` or `failed` objects. Unset `VEEVEE_MEDIA_S3` and the AWS variables only after
+   GCS has served everything for a while, and leave the S3 objects in place. Rolling back to S3
+   (`VEEVEE_MEDIA_S3=primary`) does not show objects written to GCS since the switch: S3 as primary has no GCS fallback.
