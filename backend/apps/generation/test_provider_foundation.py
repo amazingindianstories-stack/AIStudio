@@ -17,11 +17,12 @@ class PureProviderParityTests(SimpleTestCase):
         # the frozen Node registry; compare the frozen entries and assert the additions explicitly.
         # Gemini Omni Flash 1.1 (2026-10-18) postdates it as well.
         added = [item for item in MODEL_REGISTRY if item.get('capabilities', {}).get('upscaleMedia') == 'video'
-                 or item['id'] in ('seedream-5-5', 'nano-banana-2-1', 'gemini-omni-1-1-flash', 'gemini-omni-1-2-flash', 'omnihuman-2', 'gpt-image-2-5-sunburst', 'gpt-image-2-5-flare', 'gpt-image-2-6-sunburst', 'gpt-image-2-6-flare')]
+                 or item['id'] in ('seedream-5-5', 'nano-banana-2-1', 'nano-banana-3', 'gemini-omni-1-1-flash', 'gemini-omni-1-2-flash', 'omnihuman-2', 'gpt-image-2-5-sunburst', 'gpt-image-2-5-flare', 'gpt-image-2-6-sunburst', 'gpt-image-2-6-flare')]
         # GPT Image 2.5 Sunburst and Flare (2026-11-04) and Seedream 5.5 (2026-11-14) postdate it too.
         self.assertEqual([(item['name'], item['provider'], item['kind'], item['pricingKey']) for item in added], [
             ('Seedream 5.5', 'seedream', 'image', 'Seedream 5.5'),
             ('Nano Banana 2.1', 'gemini', 'image', 'Nano Banana 2.1'),
+            ('Nano Banana 3', 'gemini', 'image', 'Nano Banana 3'),
             ('GPT Image 2.5 Sunburst', 'openai', 'image', 'GPT Image 2.5 Sunburst'),
             ('GPT Image 2.5 Flare', 'openai', 'image', 'GPT Image 2.5 Flare'),
             ('GPT Image 2.6 Sunburst', 'openai', 'image', 'GPT Image 2.6 Sunburst'),
@@ -31,6 +32,7 @@ class PureProviderParityTests(SimpleTestCase):
             ('Gemini Omni Flash 1.1', 'omni', 'video', 'Gemini Omni Flash 1.1'),
             *[(name, 'magnific', 'upscale', name) for name in ('Magnific Video Creative', 'Magnific Video Creative Turbo', 'Magnific Video Precision', 'Magnific Video Topaz')]])
         self.assertEqual(provider_model_id('Nano Banana 2.1', {}), 'gemini-nano-banana-2.1')
+        self.assertEqual(provider_model_id('Nano Banana 3', {}), 'gemini-nano-banana-3')
         self.assertEqual(provider_model_id('Gemini Omni Flash 1.1', {'OMNI_MODEL': 'gemini-omni-flash-preview'}), 'gemini-omni-1.1-flash')
         # Nano Banana Pro's Gemini model code moved from the provider constant into its
         # registry entry (2026-10-16); the frozen Node entry predates that field.

@@ -356,6 +356,20 @@ test("Nano Banana 2.1 is offered right after Pro with its documented controls", 
   assert.equal(getModelDefinition("Nano Banana Pro").providerModelId, "gemini-3-pro-image");
 });
 
+test("Nano Banana 3 is offered right after 2.1 with its documented controls", () => {
+  const images = MODELS.filter((m) => m.kind === "image").map((m) => m.name);
+  assert.equal(images.indexOf("Nano Banana 3"), images.indexOf("Nano Banana 2.1") + 1);
+  assert.equal(DEFAULTS.image.model, "Nano Banana Pro");
+  assert.deepEqual(resolutionsForModel("Nano Banana 3", "image"), ["1K", "2K", "4K"]);
+  assert.deepEqual(resolutionsForModel("Nano Banana 3", "image", true), ["1K", "2K", "4K"]);
+  assert.deepEqual(aspectRatiosForModel("Nano Banana 3", "image"),
+    ["1:1", "3:4", "4:3", "4:5", "5:4", "2:3", "3:2", "9:16", "16:9", "21:9"]);
+  assert.equal(supportsSeed("Nano Banana 3"), true);
+  assert.equal(supportsAudio("Nano Banana 3"), false);
+  assert.equal(getModelDefinition("nano-banana-3").providerModelId, "gemini-nano-banana-3");
+  assert.equal(getModelDefinition("Nano Banana 3").capabilities.maxReferenceImages, 14);
+});
+
 test("Gemini Omni Flash 1.2 replaces Gemini Omni Flash in the picker with its documented controls", () => {
   // ai.google.dev/gemini-api/docs/models/gemini-omni-flash and /docs/omni (read 2026-10-18).
   const videos = MODELS.filter((m) => m.kind === "video").map((m) => m.name);

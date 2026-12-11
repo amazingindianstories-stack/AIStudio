@@ -46,8 +46,8 @@ PROJECT_ID = re.compile(r'[a-z][a-z0-9-]{4,28}[a-z0-9]')
 REGION = re.compile(r'[a-z]+(?:-[a-z]+)+[0-9]+')
 SERVICE_ACCOUNT = re.compile(r'[a-z0-9][a-z0-9-]{4,62}@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.gserviceaccount\.com')
 # Models Vertex serves only from the global location (docs.cloud.google.com/vertex-ai/generative-ai/docs/models/gemini/
-# 3-pro-image and .../nano-banana-2-1, read 2026-11-26): their calls ignore GOOGLE_VERTEX_LOCATION.
-GLOBAL_ONLY = frozenset({'gemini-3-pro-image', 'gemini-nano-banana-2.1'})
+# 3-pro-image, .../nano-banana-2-1, and .../gemini-nano-banana-3, read 2026-12-11): their calls ignore GOOGLE_VERTEX_LOCATION.
+GLOBAL_ONLY = frozenset({'gemini-3-pro-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'})
 # Pinned Vertex models standing in for defaults Vertex does not serve: the Gemini API's `gemini-flash-latest` and
 # `gemini-pro-latest` aliases, and gemini-2.5-flash (retired on Vertex 2026-10-20). Both are on Vertex's model list
 # (gemini-3.8-flash GA, gemini-3.1-pro-preview preview; read 2026-11-26), and they are the Agents tab's own models.

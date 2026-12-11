@@ -13,6 +13,12 @@ DEFAULT_PRICING = [{'model': 'Nano Banana 2',
   'notes': 'Gemini Nano Banana 2.1; base = 1K, scaled by resolution factor. Published image output (2026-10): '
            '$0.0336 1K, $0.0504 2K, $0.113 4K per image, rounded up to whole cents; thinking and input tokens '
            'not included'},
+ {'model': 'Nano Banana 3',
+  'unitCostCents': 4,
+  'unit': 'per_image',
+  'notes': 'Gemini Nano Banana 3; base = 1K, scaled by resolution factor. Published image output (2026-12): '
+           '$0.034 1K, $0.0504 2K, $0.113 4K per image, rounded up to whole cents; thinking and input tokens '
+           'not included'},
  {'model': 'Kling Image 3.0',
   'unitCostCents': 3,
   'unit': 'per_image',

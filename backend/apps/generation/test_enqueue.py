@@ -401,7 +401,9 @@ class EnqueueContractTests(TransactionTestCase):
         self.cookie()
         storage=StorageService(MemoryAdapter())
         cases=[('Nano Banana 2.1','1K',None,4),('Nano Banana 2.1','2K',None,6),('Nano Banana 2.1','4K',None,12),
-               ('nano-banana-2-1','4K',[data_url()],12),('Nano Banana 2.1',None,None,4)]
+               ('nano-banana-2-1','4K',[data_url()],12),('Nano Banana 2.1',None,None,4),
+               ('Nano Banana 3','1K',None,4),('Nano Banana 3','2K',None,6),('Nano Banana 3','4K',None,12),
+               ('nano-banana-3','4K',[data_url()],12)]
         for index,(model,resolution,references,cents) in enumerate(cases):
             with self.subTest(model=model,resolution=resolution,references=bool(references)):
                 body=dict(prompt=f'lantern at dusk {index}',model=model,aspectRatio='4:5',seed=9)

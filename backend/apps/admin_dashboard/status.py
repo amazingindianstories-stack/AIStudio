@@ -209,6 +209,7 @@ def login_rate_limits():
 CHECKS = [
     ('gemini', 'Gemini / Nano Banana Pro', gemini),
     ('gemini-nano-banana-2-1', 'Gemini / Nano Banana 2.1', lambda: gemini(model='Nano Banana 2.1')),
+    ('gemini-nano-banana-3', 'Gemini / Nano Banana 3', lambda: gemini(model='Nano Banana 3')),
     ('higgsfield', 'Higgsfield MCP', higgsfield),
     ('seedance', 'BytePlus ModelArk / Seedance', lambda: configured('ARK_API_KEY')), ('kling', 'KlingAI Image', kling),
     ('openai', 'OpenAI / GPT Image 2.5', openai),

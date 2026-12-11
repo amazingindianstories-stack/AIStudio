@@ -38,7 +38,8 @@ class AdmissionTests(SimpleTestCase):
     def test_each_gemini_image_model_is_pinned_to_its_own_generate_content_endpoint(self):
         root = 'https://generativelanguage.googleapis.com/v1beta/models/'
         for model, code in (('Nano Banana Pro', 'gemini-3-pro-image'), ('nano-banana-pro', 'gemini-3-pro-image'),
-                            ('Nano Banana 2.1', 'gemini-nano-banana-2.1'), ('nano-banana-2-1', 'gemini-nano-banana-2.1')):
+                            ('Nano Banana 2.1', 'gemini-nano-banana-2.1'), ('nano-banana-2-1', 'gemini-nano-banana-2.1'),
+                            ('Nano Banana 3', 'gemini-nano-banana-3'), ('nano-banana-3', 'gemini-nano-banana-3')):
             for resolution in ('1K', '2K', '4K'):
                 quote = paid_guard.quote_for(contract(kind='image', model=model, resolution=resolution), UNLIMITED)
                 self.assertEqual(quote, {'maximum_cents': 0, 'pricing_status': 'UNLIMITED_NEW_JOB_REGISTRATION_NOT_PRICE_GATE',
@@ -71,6 +72,7 @@ class AdmissionTests(SimpleTestCase):
                 quotes = paid_guard.operator_quotes('a' * 64)
                 self.assertEqual(quotes['Nano Banana Pro']['allowed_paid_endpoints'], [root + 'gemini-3-pro-image:generateContent'])
                 self.assertEqual(quotes['Nano Banana 2.1']['allowed_paid_endpoints'], [root + 'gemini-nano-banana-2.1:generateContent'])
+                self.assertEqual(quotes['Nano Banana 3']['allowed_paid_endpoints'], [root + 'gemini-nano-banana-3:generateContent'])
 
     @override_settings(VEEVEE_GEMINI_OMNI=True)
     @patch.dict(os.environ, {'GCP_PROJECT_ID': 'fixture-project'})

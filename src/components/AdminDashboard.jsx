@@ -2218,6 +2218,7 @@ export function GlobalLimitCard({
 const STATUS_ROWS_FALLBACK = [
   { id: "gemini", name: "Gemini / Nano Banana Pro" },
   { id: "gemini-nano-banana-2-1", name: "Gemini / Nano Banana 2.1" },
+  { id: "gemini-nano-banana-3", name: "Gemini / Nano Banana 3" },
   { id: "higgsfield", name: "Higgsfield MCP" },
   { id: "seedance", name: "BytePlus ModelArk / Seedance" },
   { id: "kling", name: "KlingAI Image" },
