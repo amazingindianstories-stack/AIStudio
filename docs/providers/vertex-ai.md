@@ -181,7 +181,7 @@ caching. After deploying with the switch on, use this owner-approved canary orde
 
 1. The admin status row shows "Vertex AI: access token minted".
 2. One Nano Banana Pro image at 2K or 4K; its stored size matches the requested tier.
-3. One Nano Banana 2.1 image, checked the same way.
+3. One Nano Banana 2.1 image and one Nano Banana 3 image, each checked the same way.
 4. One board text job.
 5. One voice note.
 6. One Gemini Omni Flash 1.2 video, with `VEEVEE_GEMINI_OMNI=1`.
