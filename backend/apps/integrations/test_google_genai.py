@@ -112,7 +112,7 @@ class GoogleGenaiTests(SimpleTestCase):
         self.assertEqual(google_genai.model_url('gemini-3.8-flash', env=regional),
                          'https://us-central1-aiplatform.googleapis.com/v1/projects/veevee-project/locations/us-central1/publishers/'
                          'google/models/gemini-3.8-flash:generateContent')
-        for model in ('gemini-3-pro-image', 'gemini-nano-banana-2.1'):
+        for model in ('gemini-3-pro-image', 'gemini-nano-banana-2.1', 'gemini-nano-banana-3'):
             self.assertEqual(google_genai.model_url(model, env=regional), f'{ROOT}/{model}:generateContent')
             self.assertEqual(google_genai.host(regional, model), 'aiplatform.googleapis.com')
         self.assertEqual(google_genai.host(regional), 'us-central1-aiplatform.googleapis.com')

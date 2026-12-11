@@ -197,8 +197,9 @@ def operator_quotes(pricing_evidence_sha256):
  base={'pricing_status':'OPERATOR_CONSERVATIVE_RESERVATION_NOT_HARD_CAP','pricing_evidence_sha256':pricing_evidence_sha256,'maximum_charge_verified':False}
  image={**base,'maximum_cents':600,'allowed_input_values':{'kind':['image'],'resolution':['1K','2K','4K']},'allowed_paid_endpoints':[google_genai.model_url('gemini-3-pro-image')],'provider_payload_allowed_values':{'generationConfig.candidateCount':[1]},'provider_payload_numeric_maxima':{'generationConfig.maxOutputTokens':32768}}
  image_21={**image,'allowed_paid_endpoints':[google_genai.model_url('gemini-nano-banana-2.1')]}
+ image_3={**image,'allowed_paid_endpoints':[google_genai.model_url('gemini-nano-banana-3')]}
  video={**base,'maximum_cents':300,'reservation_formula':'seedance_current_token_estimate_times_two_floor_300','allowed_input_values':{'kind':['video'],'resolution':['480p','720p','1080p']},'allowed_paid_endpoints':['https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks'],'provider_payload_allowed_values':{'model':['dreamina-seedance-2-5-260628'],'output_format':['mov']},'provider_payload_numeric_maxima':{'duration':15}}
- return {'nano-banana-pro':image,'Nano Banana Pro':image,'nano-banana-2-1':image_21,'Nano Banana 2.1':image_21,'seedance-25':video,'Seedance 2.5':video}
+ return {'nano-banana-pro':image,'Nano Banana Pro':image,'nano-banana-2-1':image_21,'Nano Banana 2.1':image_21,'nano-banana-3':image_3,'Nano Banana 3':image_3,'seedance-25':video,'Seedance 2.5':video}
 
 def configured():
  """settings.VEEVEE_PAID_GUARD (constant per process), or None when the guard is off."""

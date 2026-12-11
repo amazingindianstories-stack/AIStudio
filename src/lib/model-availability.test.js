@@ -6,7 +6,7 @@ import { useNotices } from "./notify";
 import { composerChoice, restoreComposerDraft, useStore } from "./store";
 
 // What GET /api/auth/me reports with VEEVEE_KLING and VEEVEE_MAGNIFIC_UPSCALE off and Gemini Omni on.
-const KLING_AND_MAGNIFIC_OFF = ["seedream-5-pro", "nano-banana-pro", "nano-banana-2-1", "seedance", "seedance-25",
+const KLING_AND_MAGNIFIC_OFF = ["seedream-5-pro", "nano-banana-pro", "nano-banana-2-1", "nano-banana-3", "seedance", "seedance-25",
   "gemini-omni-1-2-flash", "depth-anything-local"];
 const ALL_ON = MODELS.map((model) => model.id);
 const names = (models) => models.map((model) => model.name);
@@ -42,7 +42,7 @@ test("until the server answers, every offered model is available and the pickers
 });
 
 test("the registry filter hides switched-off models from every picker by name or id", () => {
-  assert.deepEqual(names(pickerModels(KLING_AND_MAGNIFIC_OFF, "image")), ["Seedream 5.0 Pro", "Nano Banana Pro", "Nano Banana 2.1"]);
+  assert.deepEqual(names(pickerModels(KLING_AND_MAGNIFIC_OFF, "image")), ["Seedream 5.0 Pro", "Nano Banana Pro", "Nano Banana 2.1", "Nano Banana 3"]);
   assert.deepEqual(names(pickerModels(KLING_AND_MAGNIFIC_OFF, "video")), ["Seedance 2.0", "Seedance 2.5", "Gemini Omni Flash 1.2"]);
   assert.deepEqual(pickerModels(KLING_AND_MAGNIFIC_OFF, "upscale"), []);
   assert.equal(modeAvailable("upscale", KLING_AND_MAGNIFIC_OFF), false);

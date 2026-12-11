@@ -11,6 +11,7 @@ Interactions. The retired AI Studio key must not be restored. The shared credent
 |---|---|---|---|
 | Nano Banana Pro images | `generation/providers/gemini.py` | `gemini-3-pro-image` | same (GA, global only) |
 | Nano Banana 2.1 images | same | `gemini-nano-banana-2.1` | same (GA, global only); the job's seed is not sent |
+| Nano Banana 3 images | same | `gemini-nano-banana-3` | same (global only); the job's seed is not sent |
 | Reference prep (identity crops, judging) | `generation/prompting/image_prep.py` | `gemini-2.5-flash` | `gemini-3.8-flash`, thinking level LOW |
 | Board "Create with AI" text | `generation/services/text_execution.py` | `gemini-flash-latest`, `gemini-pro-latest` | `gemini-3.8-flash`, `gemini-3.1-pro-preview` |
 | Audio transcription (composer, talktrack) | `media/audio.py` | `gemini-2.5-flash` | `gemini-3.8-flash` |
@@ -50,7 +51,7 @@ Without impersonation, the ADC service account itself needs Vertex AI User. In b
 |---|---|---|
 | `GOOGLE_GENAI_BACKEND` | to switch | `vertex` or `gemini`. Unset means `gemini`. Any other value stops startup. |
 | `GOOGLE_VERTEX_IMPERSONATE_SA` | optional (set in production) | The email of the service account to impersonate. Unset, calls run as the ADC identity. |
-| `GOOGLE_VERTEX_LOCATION` | optional | A region such as `us-central1`. It defaults to `global`. Nano Banana Pro and 2.1 are served only from `global`, so their calls ignore it. Set a region only if `gemini-3.8-flash` and `gemini-3.1-pro-preview` are served there. |
+| `GOOGLE_VERTEX_LOCATION` | optional | A region such as `us-central1`. It defaults to `global`. Nano Banana Pro, 2.1 and 3 are served only from `global`, so their calls ignore it. Set a region only if `gemini-3.8-flash` and `gemini-3.1-pro-preview` are served there. |
 | `GCP_PROJECT_ID`, else `GOOGLE_CLOUD_PROJECT` | yes, on Vertex | The project calls are scoped and billed to. On Railway `deploy/legacy_config.py` already sets `GCP_PROJECT_ID`. |
 | `GCP_ADC_JSON` (Railway) or `GOOGLE_APPLICATION_CREDENTIALS` (elsewhere) | yes, on Vertex | The Application Default Credentials above. Already set on every Railway service. |
 
@@ -95,7 +96,7 @@ stack keeps its fake Gemini provider and does not pass them through.
 - **Nano Banana returns its thinking.** Vertex sends a low-resolution draft image marked `"thought": true` before
   the answer image at the requested size; `gemini.final_image` keeps only the last non-thought image, and each
   finished job logs one `gemini_image_finished` line (stored width and height) to `veevee.generation.gemini`.
-- **Nano Banana 2.1 sends no seed.** Vertex rejects `seed` (and `temperature`, `topP`, `topK`) for this model. The seed
+- **Nano Banana 2.1 and 3 send no seed.** Vertex rejects `seed` (and `temperature`, `topP`, `topK`) for these models. The seed
   a job records is shown but not sent.
 - **The admin status row cannot read a model for free.** It mints an access token and reports "access token minted"
   without making a model call, so it proves the credentials, not model access.
@@ -180,7 +181,7 @@ caching. After deploying with the switch on, use this owner-approved canary orde
 
 1. The admin status row shows "Vertex AI: access token minted".
 2. One Nano Banana Pro image at 2K or 4K; its stored size matches the requested tier.
-3. One Nano Banana 2.1 image, checked the same way.
+3. One Nano Banana 2.1 image and one Nano Banana 3 image, each checked the same way.
 4. One board text job.
 5. One voice note.
 6. One Gemini Omni Flash 1.2 video, with `VEEVEE_GEMINI_OMNI=1`.

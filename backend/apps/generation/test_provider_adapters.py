@@ -145,7 +145,7 @@ class ProviderAdapterTests(SimpleTestCase):
             {'tag': '@img1', 'header': 'REFERENCE @img1', 'images': [first, second], 'identity': False, 'tiles': []}]}
         response = {'candidates': [{'content': {'parts': [{'text': 'note'}, {'inlineData': {'data': 'master', 'mimeType': 'image/png'}}]}}]}
         sent = {}
-        for display in ('Nano Banana Pro', 'nano-banana-pro', 'Nano Banana 2.1', 'nano-banana-2-1', None, 'unknown model'):
+        for display in ('Nano Banana Pro', 'nano-banana-pro', 'Nano Banana 2.1', 'nano-banana-2-1', 'Nano Banana 3', 'nano-banana-3', None, 'unknown model'):
             transport = ScriptedTransport(result(response))
             value = gemini.generate_image({'assembled': assembled, 'aspectRatio': '16:9', 'imageSize': '4K', 'modelDisplay': display, 'seed': 7},
                 env={'GOOGLE_API_KEY': 'fixture'}, transport=transport)
@@ -156,8 +156,9 @@ class ProviderAdapterTests(SimpleTestCase):
             sent[display] = (url, json.dumps(options['body'], sort_keys=True))
         pro = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent'
         fast = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1:generateContent'
+        v3 = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent'
         self.assertEqual({display: url for display, (url, _) in sent.items()}, {'Nano Banana Pro': pro, 'nano-banana-pro': pro,
-            'Nano Banana 2.1': fast, 'nano-banana-2-1': fast, None: pro, 'unknown model': pro})
+            'Nano Banana 2.1': fast, 'nano-banana-2-1': fast, 'Nano Banana 3': v3, 'nano-banana-3': v3, None: pro, 'unknown model': pro})
         # The request body is the same documented generateContent shape for both models.
         self.assertEqual(len({body for _, body in sent.values()}), 1)
         body = json.loads(sent['Nano Banana 2.1'][1])
@@ -175,16 +176,17 @@ class ProviderAdapterTests(SimpleTestCase):
             env={'GOOGLE_API_KEY': 'fixture'}, transport=transport)
         self.assertEqual(transport.calls[0][1]['body']['generationConfig'], {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '1:1', 'imageSize': '1K'}})
 
-    def test_gemini_images_on_vertex_use_its_endpoint_token_and_host_and_drop_the_2_1_seed(self):
+    def test_gemini_images_on_vertex_use_its_endpoint_token_and_host_and_drop_the_2_1_and_3_seed(self):
         response = {'candidates': [{'content': {'parts': [{'inlineData': {'data': 'master', 'mimeType': 'image/png'}}]}}]}
         request = {'assembled': {'groups': [], 'instruction': 'literal'}, 'aspectRatio': '16:9', 'imageSize': '4K', 'seed': 7}
-        # A region moves other calls; Vertex serves both image models only from global.
+        # A region moves other calls; Vertex serves these image models only from global.
         vertex = {'GOOGLE_GENAI_BACKEND': 'vertex', 'GCP_PROJECT_ID': 'veevee-project', 'GOOGLE_VERTEX_LOCATION': 'us-central1',
                   'GOOGLE_VERTEX_IMPERSONATE_SA': 'veevee-vertex@veevee-project.iam.gserviceaccount.com', 'GOOGLE_API_KEY': 'gemini-fixture'}
         root = 'https://aiplatform.googleapis.com/v1/projects/veevee-project/locations/global/publishers/google/models'
         for display, model, config in (
                 ('Nano Banana Pro', 'gemini-3-pro-image', {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K'}, 'seed': 7}),
-                ('Nano Banana 2.1', 'gemini-nano-banana-2.1', {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K'}})):
+                ('Nano Banana 2.1', 'gemini-nano-banana-2.1', {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K'}}),
+                ('Nano Banana 3', 'gemini-nano-banana-3', {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K'}})):
             transport = ScriptedTransport(result(response))
             with patch.object(gemini, 'HttpTransport', return_value=transport) as made, \
                     patch('apps.integrations.google_genai._access_token', return_value='minted') as minted:

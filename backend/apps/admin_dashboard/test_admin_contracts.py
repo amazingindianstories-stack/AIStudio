@@ -171,7 +171,7 @@ class AdminContractTests(TransactionTestCase):
         self.assertEqual(result['users'][0]['genCount'],4)
         self.assertEqual(result['users'][0]['costCents'],50)
         self.assertEqual(result['limits'],{'maxPromptLength':30000,'maxConcurrentJobs':8,'seedanceConcurrency':3,'mcpDailyCapCents':2000,'mcpActiveJobs':4,'boardAiMonthlyCapCents':10000000,'boardAiEnabled':1,'agentActiveRuns':2,'agentMaxStepsPerRun':40,'agentMaxRunCostCents':1000,'agentGlobalDailyCapCents':20000,'agentMaxConcurrentRuns':8,'agentAttachMaxMb':20,'agentAttachMaxVideoSeconds':300,'agentAttachMaxAudioSeconds':600,'agentAttachImages':1,'agentAttachDocuments':1,'agentAttachVideo':1,'agentAttachAudio':1})
-        self.assertEqual(len(result['pricing']),39)  # Includes both historical Omni 1.1 and current Omni 1.2 pricing; ByteDance models price from provider_rates.
+        self.assertEqual(len(result['pricing']),40)  # Includes both historical Omni 1.1 and current Omni 1.2 pricing; ByteDance models price from provider_rates.
         self.assertNotIn('private',json.dumps(result))
         self.assertEqual(Pricing.objects.get(pk='Nano Banana Pro').unit_cost_cents,777)
 
@@ -331,8 +331,8 @@ class AdminPureParityTests(SimpleTestCase):
         # Magnific video upscaler rates (2026-10-14), Nano Banana 2.1 (2026-10-16), Gemini Omni Flash 1.1 (2026-10-18) and
         # Board AI text rows (2026-10-29), GPT Image 2.5 (2026-11-04) and GPT Image 2.6 (2026-11-14) postdate the frozen Node table. The retired Gemini Omni Flash row stays for its historical rows.
         # The ByteDance rows (2026-12-03) left for the dated provider rate table.
-        added = [row for row in DEFAULT_PRICING if row['unit'] == 'per_1000_frames' or row['model'].startswith(('GPT Image 2.5 ', 'GPT Image 2.6 ')) or row['model'] in ('Nano Banana 2.1', 'Gemini Omni Flash 1.1', 'Gemini Omni Flash 1.2', 'Board AI text', 'Board AI text (advanced)', 'Board AI web search')]
-        self.assertEqual([row['model'] for row in added], ['Nano Banana 2.1',
+        added = [row for row in DEFAULT_PRICING if row['unit'] == 'per_1000_frames' or row['model'].startswith(('GPT Image 2.5 ', 'GPT Image 2.6 ')) or row['model'] in ('Nano Banana 2.1', 'Nano Banana 3', 'Gemini Omni Flash 1.1', 'Gemini Omni Flash 1.2', 'Board AI text', 'Board AI text (advanced)', 'Board AI web search')]
+        self.assertEqual([row['model'] for row in added], ['Nano Banana 2.1', 'Nano Banana 3',
                                                            *[f'GPT Image {version} {name}{suffix}' for version in ('2.5', '2.6') for name in ('Sunburst', 'Flare')
                                                              for suffix in ('', ' · text input', ' · image input', ' · image output')],
                                                            'Gemini Omni Flash 1.1', 'Gemini Omni Flash 1.2', 'Magnific Video Creative',
@@ -388,8 +388,8 @@ class AdminPureParityTests(SimpleTestCase):
                                ('https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-2.1',{'x-goog-api-key':'fixture'})])
         with patch.dict('os.environ',{},clear=True):
             self.assertEqual(status.gemini(transport,model='Nano Banana 2.1')['status'],'unknown')
-        self.assertEqual([(key,name) for key,name,_ in status.CHECKS[:2]],
-                         [('gemini','Gemini / Nano Banana Pro'),('gemini-nano-banana-2-1','Gemini / Nano Banana 2.1')])
+        self.assertEqual([(key,name) for key,name,_ in status.CHECKS[:3]],
+                         [('gemini','Gemini / Nano Banana Pro'),('gemini-nano-banana-2-1','Gemini / Nano Banana 2.1'),('gemini-nano-banana-3','Gemini / Nano Banana 3')])
 
     def test_gemini_status_probe_is_a_provider_transport_get(self):
         from apps.integrations.transport import HttpResult, HttpTransport
