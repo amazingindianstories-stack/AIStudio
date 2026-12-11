@@ -796,7 +796,7 @@ class ControlsTests(AgentAccessCase):
 
     def test_rate_windows_count_per_grant_and_reset(self):
         principal = self.principal()
-        for _ in range(10):
+        for _ in range(policy.RATE_LIMITS['paid_minute'][0]):
             controls.check_rate(principal, 'paid_minute', now=60_000)
         with self.assertRaises(controls.RateLimited) as refused:
             controls.check_rate(principal, 'paid_minute', now=90_000)
@@ -853,7 +853,7 @@ class ControlsTests(AgentAccessCase):
         Generation.objects.update(status='succeeded')
         UserLimit.objects.filter(user_id=self.user.id, key='mcpDailyCapCents').update(value='100000')
         free = self.principal_for_new_token(token_cap=100000)
-        for _ in range(10):
+        for _ in range(policy.RATE_LIMITS['paid_minute'][0]):
             with transaction.atomic():
                 controls.admit_paid_submission(free, 0, now=1_000_000_020_000)
         with self.assertRaises(controls.RateLimited), transaction.atomic():
