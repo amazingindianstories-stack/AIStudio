@@ -29,6 +29,19 @@ scripts/dev/test-db.sh PYTHON scripts/dev/browser-harness.py --install-browser  
 `PYTHON` is an interpreter with `backend/requirements.txt` installed (constraints in
 `backend/constraints-qualified.txt`). The native runs need Docker, Node 22+, ffmpeg and libvips.
 
+### Before every pull request
+
+GitHub Actions no longer runs on push or pull request (`.github/workflows/ci.yml` is manual only,
+as a fallback). Run everything CI runs on your machine and paste the printed summary into the PR description:
+
+```sh
+scripts/ci-local.sh          # full: backend, frontend and the whole Playwright suite, one stage at a time
+scripts/ci-local.sh fast     # changed areas only while iterating; never replaces the full run
+```
+
+It sets up its own Python 3.12 environment (cached), skips `npm ci` while `package-lock.json` is
+unchanged, and refuses to start while another run is active. Details are at the top of the script.
+
 ## Release
 
 Every backend deploy needs both `scripts/release/release_gate.sh <commit>` and

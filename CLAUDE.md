@@ -51,7 +51,7 @@ Nothing patches another module at startup.
   `scripts/release/rehearse_local.sh <commit>`; staging refuses a commit without both passes.
 
 `PYTHON` needs `backend/requirements.txt` (with `backend/constraints-qualified.txt`). Native runs
-need Docker, Node 22+, ffmpeg and libvips. CI (`.github/workflows/ci.yml`) mirrors the release gate.
+need Docker, Node 22+, ffmpeg and libvips. `.github/workflows/ci.yml` (manual runs only) mirrors the release gate; `scripts/ci-local.sh` runs the same steps locally.
 
 ## Behavior that must remain intact
 
