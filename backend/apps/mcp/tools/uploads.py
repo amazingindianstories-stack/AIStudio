@@ -318,7 +318,7 @@ WAYS = ('url', 'dataBase64', 'byteSize', 'uploadId')
                  'Send exactly one of: url (public https; image up to 30 MB, audio 15 MB, video 200 MB); dataBase64 with '
                  'contentType (up to 2.5 MB decoded; a data: URL prefix is accepted); contentType and byteSize for a signed '
                  'upload URL (outcome "upload_pending": PUT the whole file to upload.url with upload.headers, then make the '
-                 'call in next); or uploadId to finish such an upload. Free; at most 30 uploads an hour per token. '
+                 'call in next); or uploadId to finish such an upload. Free; at most 120 uploads an hour per token. '
                  'reference.id goes in the generate fields listed in reference.usableIn, for example referenceAudioIds for '
                  'OmniHuman. Contents are checked against the declared type. The upload URL is a secret: never show it.'),
     input_schema=obj({

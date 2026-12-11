@@ -42,10 +42,10 @@ ACTIVE_JOBS_LIMIT = 'mcpActiveJobs'
 
 # Fixed-window rate limits: name -> (limit, window seconds).
 RATE_LIMITS = {
-    'calls': (120, 60),            # every tool call, per token
-    'paid_minute': (10, 60),       # paid submissions, per token
-    'paid_day': (200, 86400),      # paid submissions, per token
-    'uploads': (30, 3600),         # uploads and imports, per token
+    'calls': (480, 60),            # every tool call, per token
+    'paid_minute': (40, 60),       # paid submissions, per token
+    'paid_day': (800, 86400),      # paid submissions, per token
+    'uploads': (120, 3600),        # uploads and imports, per token
 }
 # Address layers of the unauthenticated OAuth endpoints: tiers of ``limit:seconds`` (apps.common.ratelimit), each with an
 # environment variable that overrides it (``off`` switches the layer off). They apply only when the gateway vouches for
@@ -63,7 +63,7 @@ def address_tiers(layer):
     return tiers_from_env(variable, default)
 # Board API: a weighted budget per grant, as credits in a fixed window. A call costs what its kind costs
 # (BOARD_COSTS), whatever the number of objects it carries (bulk calls are capped at BOARD_BULK_MAX).
-BOARD_CREDITS = (6000, 60)         # credits per window, per token
+BOARD_CREDITS = (24000, 60)        # credits per window, per token
 BOARD_COSTS = {'read': 10, 'list': 50, 'write': 100, 'bulk': 500}
 BOARD_BULK_MAX = 50
 HOLDS_PER_TOKEN = 4                # concurrent waiting calls per token

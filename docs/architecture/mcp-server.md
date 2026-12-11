@@ -56,7 +56,7 @@ flowchart LR
 | Admin tools and `move_to_folder` | Need the admin role too, re-checked per call (`FORBIDDEN`) |
 | Write tool under maintenance (`x-veevee-maintenance: 1`) | `MAINTENANCE`; reads keep working |
 | Write tool with the global switch off | `MCP_DISABLED`; reads keep working |
-| More than 120 calls a minute per token | `RATE_LIMITED` with `retryAfterSeconds` |
+| More than 480 calls a minute per token | `RATE_LIMITED` with `retryAfterSeconds` |
 
 The switches, from broadest to narrowest: `VEEVEE_MCP` (the service does not start without it); the global
 `settings` row `mcpEnabled` (`'false'` refuses every write tool; a missing row means on; read on every call);
@@ -139,8 +139,8 @@ that return URLs say when links expire and to call `get_download_links` again.
    with that job's id, and a later call with the same quote (whatever its `idempotencyKey`) returns that job instead
    of starting another, so a retried paid call is never charged twice. A price that rose above the approved amount
    gets a new quote.
-3. Admit and submit in one transaction: `controls.admit_paid_submission` (user and grant daily caps, 10 paid
-   calls a minute and 200 a day per token, active jobs) runs inside the transaction that creates the row, which
+3. Admit and submit in one transaction: `controls.admit_paid_submission` (user and grant daily caps, 40 paid
+   calls a minute and 800 a day per token, active jobs) runs inside the transaction that creates the row, which
    also consumes the quote.
 4. Idempotency: `idempotencyKey` (`[A-Za-z0-9_.:-]{8,128}`) goes to the shared receipts, so a retry with the same
    key returns the first job; the same key with other arguments is `IDEMPOTENCY_CONFLICT`. Without a key (and
@@ -167,7 +167,7 @@ Vercel's body limit) or `{contentType, byteSize}` for a signed upload URL that a
 match browser uploads; through MCP an upload is usable only by its owner. URL imports use
 `apps/integrations/remote.py`: pinned public DNS, no private, reserved or IPv4-embedding IPv6 addresses, at most 3
 redirects each re-checked, 30 MB image, 15 MB audio and 200 MB video, and a 45 s deadline (under the gateway's
-55 s). Uploads also count against the `uploads` rate (30 an hour per token).
+55 s). Uploads also count against the `uploads` rate (120 an hour per token).
 
 ## Results and errors
 
