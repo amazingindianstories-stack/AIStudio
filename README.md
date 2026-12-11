@@ -40,8 +40,7 @@ scripts/ci-local.sh fast     # changed areas only while iterating; never replace
 ```
 
 It sets up its own Python 3.12 environment (cached), skips `npm ci` while `package-lock.json` is
-unchanged, and refuses to start while another run is active. `--only backend,frontend,browser`,
-`--skip`, `--fail-fast`, `--verbose` and `--list` are described at the top of the script.
+unchanged, and refuses to start while another run is active. Details are at the top of the script.
 
 ## Release
 

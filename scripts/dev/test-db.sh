@@ -33,14 +33,14 @@ until docker exec "$NAME" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; d
 PORT=$(docker port "$NAME" 5432/tcp | head -1 | sed 's/.*://')
 
 # Node runs the browser suite; ffmpeg makes native MOV fixtures; libvips backs image handling.
-# pyvips loads libvips by name, so pass the first directory that holds it: $VEEVEE_LIBVIPS_DIR, next to the `vips`
+# pyvips loads libvips by name, so pass the first directory that holds it: next to the `vips`
 # command (nix profile), the Home Manager generation (nix-darwin module), or Homebrew.
 TOOLS=""; LIBS=""
 for tool in node ffmpeg vips; do
   if location=$(command -v "$tool"); then TOOLS="$TOOLS$(dirname "$location"):"; else echo "note: $tool not on PATH"; fi
 done
 VIPS_BIN=$(dirname "$(command -v vips 2>/dev/null || echo /nonexistent/vips)")
-for dir in "${VEEVEE_LIBVIPS_DIR:-/nonexistent}" "$VIPS_BIN/../lib" "$HOME/.local/state/home-manager/gcroots/current-home/home-path/lib" \
+for dir in "$VIPS_BIN/../lib" "$HOME/.local/state/home-manager/gcroots/current-home/home-path/lib" \
            "$HOME/.nix-profile/lib" /opt/homebrew/lib; do
   if [ -e "$dir/libvips.42.dylib" ] || [ -e "$dir/libvips.so.42" ]; then LIBS=$(cd "$dir" && pwd); break; fi
 done

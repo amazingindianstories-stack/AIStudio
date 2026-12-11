@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run the checks .github/workflows/ci.yml runs, on this machine, one stage at a time.
 #
-#   scripts/ci-local.sh [full|fast] [--only GROUPS] [--skip GROUPS] [--base REF] [--fail-fast] [--verbose] [--list]
+#   scripts/ci-local.sh [full|fast] [--base REF]
 #
 # full   Every CI step: backend (pyflakes, release tooling tests, Django suite, migration check),
 #        frontend (npm ci, audit, tests, lint, build) and the whole Playwright suite through Django.
@@ -9,52 +9,37 @@
 # fast   Changed-area mode for iterating: only the groups and Django apps the diff against the
 #        base touches, and no Playwright suite. It never replaces a full run before a PR.
 #
-# GROUPS is a comma list of: backend, frontend, browser. `--base` sets the diff base for fast
-# mode (default: the merge base with origin/main, else main).
+# `--base` sets the diff base for fast mode (default: the merge base with origin/main, else main).
 #
 # Stages run strictly one after another (an 8 GB Mac cannot hold Django, Next and Chromium at
-# once) and every stage runs even after a failure, like CI's independent jobs, unless
-# --fail-fast. Only one run per machine at a time. Caches live under
-# ${VEEVEE_CI_CACHE:-~/Library/Caches/veevee-ci-local}: a Python 3.12 virtualenv keyed by the
-# requirements files, and a stamp that skips `npm ci` while package-lock.json is unchanged.
+# once) and every stage runs even after a failure, like CI's independent jobs. Only one run per
+# machine at a time. Caches live under ${VEEVEE_CI_CACHE:-~/Library/Caches/veevee-ci-local}: a
+# Python 3.12 virtualenv keyed by the requirements files, and a stamp that skips `npm ci` while
+# package-lock.json is unchanged.
 # Logs and the summary go to ${TMPDIR:-/tmp}/veevee-ci-local/<commit>-<mode>/.
-# Needs uv, Node, ffmpeg, libvips (VEEVEE_LIBVIPS_DIR points at it if it is in an unusual place) and a running Docker (disposable PostgreSQL 18.6 via
+# Needs uv, Node, ffmpeg, libvips and a running Docker (disposable PostgreSQL 18.6 via
 # scripts/dev/test-db.sh). Nothing leaves the machine except dependency downloads and
 # `npm audit`. Exit status is 0 only when every stage that ran passed.
 set -u
 ROOT=$(git rev-parse --show-toplevel) || exit 2
 cd "$ROOT" || exit 2
 
-MODE=full; ONLY=""; SKIP=""; BASE=""; FAIL_FAST=0; VERBOSE=0; LIST=0
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+MODE=full; BASE=""
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 while [ $# -gt 0 ]; do
   case $1 in
     full|fast) MODE=$1 ;;
-    --only) ONLY=${2:?--only needs a value}; shift ;;
-    --skip) SKIP=${2:?--skip needs a value}; shift ;;
     --base) BASE=${2:?--base needs a value}; shift ;;
-    --fail-fast) FAIL_FAST=1 ;;
-    --verbose) VERBOSE=1 ;;
-    --list) LIST=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
-for g in $(printf '%s,%s' "$ONLY" "$SKIP" | tr ',' ' '); do
-  case $g in backend|frontend|browser) ;; *) echo "unknown group: $g (backend, frontend, browser)" >&2; exit 2 ;; esac
-done
 
 # ---- which groups and Django apps to run --------------------------------------------------------
-has() { printf ',%s,' "$1" | grep -q ",$2,"; }
-want() { # group
-  if [ -n "$ONLY" ]; then has "$ONLY" "$1" || return 1; fi
-  if [ -n "$SKIP" ] && has "$SKIP" "$1"; then return 1; fi
-  return 0
-}
 BACKEND=0; FRONTEND=0; BROWSER=0; APPS=""; BACKEND_FULL=1; BUILD=1; AUDIT=1
 if [ "$MODE" = full ]; then
-  want backend && BACKEND=1; want frontend && FRONTEND=1; want browser && BROWSER=1
+  BACKEND=1; FRONTEND=1; BROWSER=1
 else
   [ -n "$BASE" ] || BASE=$(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null || true)
   [ -n "$BASE" ] || { echo "fast mode needs a base: no origin/main or main found; pass --base REF" >&2; exit 2; }
@@ -71,17 +56,6 @@ else
         case $f in src/*|public/*|tests/*|scripts/run-unit-tests.mjs) ;; *) BUILD=1 ;; esac ;;
     esac
   done
-  want backend || BACKEND=0; want frontend || FRONTEND=0
-  [ "$BACKEND_FULL" = 1 ] || [ -n "$APPS" ] || BACKEND_FULL=0
-fi
-
-if [ "$LIST" = 1 ]; then
-  echo "mode: $MODE"; [ -z "${BASE:-}" ] || echo "base: $BASE"
-  [ "$BACKEND" = 1 ] && echo "backend: pyflakes, release tooling tests, Django suite (${APPS:+apps:$APPS}$([ "$BACKEND_FULL" = 1 ] && echo ' full suite')), makemigrations --check"
-  [ "$FRONTEND" = 1 ] && echo "frontend: npm ci$([ "$AUDIT" = 1 ] && echo ', npm audit'), npm test, npm run lint$([ "$BUILD" = 1 ] && echo ', npm run build')"
-  [ "$BROWSER" = 1 ] && echo "browser: Playwright suite through Django (all shards, one run)"
-  [ "$BACKEND$FRONTEND$BROWSER" != 000 ] || echo "nothing to run for this diff"
-  exit 0
 fi
 
 # ---- environment, locking, caches ---------------------------------------------------------------
@@ -104,7 +78,7 @@ rm -rf "$OUT"; mkdir -p "$OUT"; : > "$OUT/results"
 START=$(date +%s)
 
 # ---- stage runner ---------------------------------------------------------------------------------
-N=0; FAILED=0; ABORT=0
+N=0; FAILED=0
 detail_of() { # slug logfile
   case $1 in
     django*) grep -E '^Ran [0-9]+ tests?' "$2" | tail -1 | sed 's/ in .*//' ;;
@@ -114,15 +88,10 @@ detail_of() { # slug logfile
 }
 stage() { # slug "label" command...
   slug=$1; label=$2; shift 2
-  [ "$ABORT" = 0 ] || return 0
   N=$((N + 1)); log=$OUT/$(printf %02d "$N")-$slug.log
   printf '\n>> %s\n' "$label"
   t0=$(date +%s)
-  if [ "$VERBOSE" = 1 ]; then
-    ( "$@"; echo $? > "$log.rc" ) 2>&1 | tee "$log"; rc=$(cat "$log.rc")
-  else
-    ( "$@" ) > "$log" 2>&1; rc=$?
-  fi
+  ( "$@" ) > "$log" 2>&1; rc=$?
   secs=$(( $(date +%s) - t0 ))
   if [ "$rc" = 0 ]; then res=PASS; else res=FAIL; FAILED=$((FAILED + 1)); fi
   det=$(detail_of "$slug" "$log"); det=${det:-}
@@ -130,7 +99,6 @@ stage() { # slug "label" command...
   printf '   %s in %ss %s\n' "$res" "$secs" "$det"
   if [ "$res" = FAIL ]; then
     echo "   --- last 40 lines of $log"; tail -40 "$log" | sed 's/^/   | /'
-    [ "$FAIL_FAST" = 0 ] || ABORT=1
   fi
   return 0
 }
@@ -160,11 +128,11 @@ setup_node() {
 }
 # test-db.sh looks for libvips in a few known places; fail early (not 17 minutes into the suite) when none has it.
 need_libvips() {
-  for d in "${VEEVEE_LIBVIPS_DIR:-/nonexistent}" "$(dirname "$(command -v vips 2>/dev/null || echo /x/vips)")/../lib" \
+  for d in "$(dirname "$(command -v vips 2>/dev/null || echo /x/vips)")/../lib" \
            "$HOME/.local/state/home-manager/gcroots/current-home/home-path/lib" "$HOME/.nix-profile/lib" /opt/homebrew/lib; do
     [ -e "$d/libvips.42.dylib" ] || [ -e "$d/libvips.so.42" ] && return 0
   done
-  echo "libvips library not found (install libvips, or set VEEVEE_LIBVIPS_DIR to the directory holding libvips.42.dylib)"; return 1
+  echo "libvips library not found (install libvips)"; return 1
 }
 need_docker() { docker info >/dev/null 2>&1 || { echo "Docker is not running; start it (OrbStack) and re-run"; return 1; }; }
 # manage.py run from backend/ as in CI. Passed to test-db.sh as the "interpreter" argument list: a /bin/sh wrapper
