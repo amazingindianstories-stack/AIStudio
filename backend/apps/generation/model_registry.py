@@ -96,7 +96,8 @@ MODEL_REGISTRY = [{'id': 'seedream-5-pro',
                    'maxReferenceImages': 14,
                    'seed': True}},
  # docs.cloud.google.com/gemini/platform/models/guides/gemini-nano-banana-3 (read 2026-12-11):
- # 1K/2K/4K output, up to 14 reference images, same generateContent imageConfig as 2.1/Pro.
+ # 1K/2K/4K output, up to 14 reference images, same generateContent imageConfig as 2.1/Pro. Like 2.1, Vertex rejects
+ # seed for it, so the job's seed is not sent there.
  {'id': 'nano-banana-3',
   'name': 'Nano Banana 3',
   'kind': 'image',

@@ -12,9 +12,10 @@ from apps.integrations.transport import HttpTransport, ProviderError
 DEFAULT_MODEL = 'Nano Banana Pro'
 MAX_IMAGES = 14
 # Vertex AI refuses these sampling fields for Nano Banana 2.1 ("Setting any of these parameters returns an API error",
-# docs.cloud.google.com/vertex-ai/generative-ai/docs/models/gemini/nano-banana-2-1, read 2026-11-26), so the seed the job
-# records is not sent there.
-VERTEX_NO_SEED = frozenset({'gemini-nano-banana-2.1'})
+# docs.cloud.google.com/vertex-ai/generative-ai/docs/models/gemini/nano-banana-2-1, read 2026-11-26) and Nano Banana 3
+# ("Setting ... seed ... returns an HTTP 400 INVALID_ARGUMENT error", docs.cloud.google.com/gemini/platform/models/gemini/
+# nano-banana-3, read 2026-12-11), so the seed the job records is not sent there.
+VERTEX_NO_SEED = frozenset({'gemini-nano-banana-2.1', 'gemini-nano-banana-3'})
 # The image comes back base64-inlined in the JSON, so a 4K photo passed the 32 MB transport default (production job
 # d97b30c3, 2026-12-05: response_too_large). Google lists 4K output at about 16 MP (ai.google.dev/gemini-api/docs/nanobanana,
 # read 2026-12-05); at 3584x4800 (17.2 MP) even an incompressible RGBA PNG is 69 MB, 92 MB as base64. The image is not

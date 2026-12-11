@@ -16,9 +16,10 @@ DEFAULT_PRICING = [{'model': 'Nano Banana 2',
  {'model': 'Nano Banana 3',
   'unitCostCents': 4,
   'unit': 'per_image',
-  'notes': 'Gemini Nano Banana 3; base = 1K, scaled by resolution factor. Published image output (2026-12): '
-           '$0.034 1K, $0.0504 2K, $0.113 4K per image, rounded up to whole cents; thinking and input tokens '
-           'not included'},
+  'notes': 'Gemini Nano Banana 3; base = 1K, scaled by resolution factor. Vertex AI / Model Garden image output '
+           '$30/1M tokens (cloud.google.com/vertex-ai/generative-ai/pricing, read 2026-12-11): 1,120 tokens 1K = '
+           '$0.0336, 1,680 tokens 2K = $0.0504, 3,780 tokens 4K = $0.1134 per image, rounded up to whole cents; '
+           'thinking and input tokens not included'},
  {'model': 'Kling Image 3.0',
   'unitCostCents': 3,
   'unit': 'per_image',
