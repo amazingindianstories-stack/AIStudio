@@ -10,7 +10,7 @@ from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from apps.authentication.models import User
 from .models import UploadSession
-from .storage import (MediaNotFoundError, PrefixedS3Adapter, S3Adapter, StorageService, _s3_client, configured_storage,
+from .storage import (MediaNotFoundError, PrefixedS3Adapter, ReadOnlyPrefixedS3Adapter, S3Adapter, StorageService, _s3_client, configured_storage,
                       validate_s3_upload_uri)
 from .uploads import UploadError, cancel_upload, finalize_upload, initialize_upload, upload_status
 
@@ -136,7 +136,7 @@ class ConfiguredS3StorageTests(SimpleTestCase):
                 'backend': 'gcs', 'bucket': 'aistudio-media-bucket', 'prefix': PREFIX, 'legacy_s3_bucket': BUCKET,
                 'legacy_s3_region': 'us-east-1'}):
             storage = configured_storage()
-        self.assertIsInstance(storage.fallback, PrefixedS3Adapter)
+        self.assertIsInstance(storage.fallback, ReadOnlyPrefixedS3Adapter)
         self.assertEqual((storage.fallback.bucket, storage.fallback.prefix), (BUCKET, PREFIX))
 
 

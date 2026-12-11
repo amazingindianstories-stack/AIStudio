@@ -50,11 +50,34 @@ Known limits, accepted for the fallback:
 
 ## Back to GCS
 
-1. Set `VEEVEE_MEDIA_S3=fallback` on every service and redeploy: new media goes to GCS, and objects written while S3
-   was primary are still read from S3 by the same names. Uploads in flight at the switch must be retried.
-2. Copy the prefix into GCS with the same names, never overwriting: a Storage Transfer Service job from
-   `s3://ais-film-platform-media` limited to the prefix, with overwrite set to never, or
-   `gcloud storage rsync --recursive --no-clobber s3://ais-film-platform-media/<prefix> gs://aistudio-media-bucket/<prefix>`
-   after a `--dry-run`. No database row changes and no new IDs: keys are unchanged.
-3. Compare object counts and sizes under the prefix in both buckets, then unset `VEEVEE_MEDIA_S3` and the AWS
-   variables and redeploy. Leave the S3 objects in place until GCS has served them for a while.
+GCS is the primary store again with S3 kept as a read-only fallback: `VEEVEE_MEDIA_S3=fallback` on every service. Object
+names are identical in both stores (`PrefixedStorage`), so the move changes no database row and creates no new IDs.
+
+1. **Copy** what lives only in S3 into the GCS bucket at the same names, while production keeps running on S3:
+
+   ```
+   railway run --service green-django-generation -- python -m deploy.media_copy --manifest copy-dry.jsonl            # inspect only
+   railway run --service green-django-generation -- python -m deploy.media_copy --execute --manifest copy.jsonl
+   ```
+
+   `deploy.media_copy` builds the service's own environment (credentials stay in memory and one private temporary file,
+   removed afterwards) and runs `manage.py copy_media_s3_to_gcs` (`backend/apps/media/s3_to_gcs.py`). The copy only reads
+   S3, only creates GCS objects (an existing object is never replaced and a different one is reported as a conflict),
+   verifies each object's size, MD5 and CRC32C against the bytes it read, and appends one JSON line per object to the
+   manifest. It is resumable and idempotent: run it again to copy what was written since (`--since <ISO time>` limits the
+   S3 listing). `--from-db` (run where the database is reachable, e.g. `railway ssh`) also checks every key referenced by
+   rows created since `--db-since` (default 2026-12-09T14:00:00Z) and copies it from whichever S3 name holds it.
+2. **Switch** every service (workers first, API last) to `VEEVEE_MEDIA_S3=fallback`; new media is written to GCS, an object
+   GCS lacks is read from S3 by the same name, and an unreachable S3 fails fast (3 s connect, 8 s read, one retry, then a
+   30 s pause) instead of stalling every miss. The S3 bucket is never written or deleted through the fallback. An
+   upload begun on S3 (a one-hour presigned PUT) finalizes against the fallback and is cancelled without a GCS call.
+   While the API is still S3-primary, media that already-switched workers wrote to GCS returns 404 through it (S3 as
+   primary has no GCS fallback), so switch the API right after the workers to keep that window short.
+3. **Delta copy** once the last service has switched, to catch objects the S3-primary services wrote during the rollout,
+   then repeat it after the one-hour presigned-upload window following the last service switch has passed: bytes for a
+   presigned PUT the S3-primary API issued can land in S3 until then. Repeat until a dry-run pass (no `--execute`)
+   reports no `would_copy` or `failed` objects.
+4. Before unsetting `VEEVEE_MEDIA_S3` (removing the S3 fallback), repeat the delta copy again until a dry-run pass (no
+   `--execute`) reports no `would_copy` or `failed` objects. Unset `VEEVEE_MEDIA_S3` and the AWS variables only after
+   GCS has served everything for a while, and leave the S3 objects in place. Rolling back to S3
+   (`VEEVEE_MEDIA_S3=primary`) does not show objects written to GCS since the switch: S3 as primary has no GCS fallback.

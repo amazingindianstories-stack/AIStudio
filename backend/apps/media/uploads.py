@@ -108,9 +108,32 @@ def _owned_session(actor_id, session_id, *, locked=False):
     return row
 
 
+def _read_adapters(storage):
+    """The primary store, then the read fallbacks behind it (a fallback may itself be a service)."""
+    pending, adapters = [storage.primary, storage.fallback], []
+    while pending:
+        adapter = pending.pop(0)
+        if adapter is None:
+            continue
+        if hasattr(adapter, 'primary'):
+            pending[:0] = [adapter.primary, adapter.fallback]
+        else:
+            adapters.append(adapter)
+    return adapters
+
+
 def _metadata(storage, key):
     if isinstance(storage.primary, (GCSAdapter, S3Adapter)):
-        return storage.primary.upload_metadata(key)
+        # An upload begun on the store that was primary before a switch (an S3 presigned PUT, then a move back to
+        # GCS) holds its object there: finalize it from whichever store has it.
+        missing = None
+        for adapter in _read_adapters(storage):
+            if hasattr(adapter, 'upload_metadata'):
+                try:
+                    return adapter.upload_metadata(key)
+                except MediaNotFoundError as error:
+                    missing = missing or error
+        raise missing or MediaNotFoundError(key)
     media = storage.primary.open(key)
     try:
         return {'size': media.content_length, 'contentType': media.content_type}
@@ -142,10 +165,31 @@ def session_result(row, storage, *, include_uri=False):
             result['uploadUrl'] = f'/api/uploads/{row.id}/local'
     elif include_uri and row.session_uri:     # server-side sessions (``store_upload``) have no browser session
         result['uploadUrl'] = _cipher().decrypt(row.session_uri.encode()).decode()
-    if isinstance(storage.primary, S3Adapter) and not row.finalized_at:
+    if not row.finalized_at and _single_put(row, storage):
         # S3 takes the whole file in one presigned PUT, not Content-Range chunks.
         result.update(uploadProtocol='single-put', chunkBytes=row.byte_size)
     return result
+
+
+def _is_gcs_session(uri):
+    from .storage import validate_gcs_session_uri
+    try:
+        validate_gcs_session_uri(uri)
+    except ValueError:
+        return False
+    return True
+
+
+def _single_put(row, storage):
+    """How the browser must send this session's bytes: the session's own URL decides, so an upload begun against S3
+    still finishes as one PUT after the store moves back to GCS (and the reverse). Sessions without a browser URL
+    follow the store."""
+    if row.session_uri:
+        try:
+            return not _is_gcs_session(_cipher().decrypt(row.session_uri.encode()).decode())
+        except Exception:
+            pass
+    return isinstance(storage.primary, S3Adapter)
 
 
 def initialize_upload(actor_id, body, storage, *, origin=None, server_side=False):
@@ -274,7 +318,7 @@ def _sniff(data, mime):
 
 def _hash_object(storage, row):
     """Stream and verify the stored object; runs outside any transaction (large reads)."""
-    media = storage.primary.open(row.key)
+    media = storage.open(row.key)   # the primary, then a read fallback that still holds an upload begun before a switch
     digest, total, prefix = hashlib.sha256(), 0, b''
     deadline = time.monotonic()+getattr(settings, 'VEEVEE_UPLOAD_VERIFY_SECONDS', 120)
     try:
@@ -489,6 +533,10 @@ def cancel_upload(actor_id, session_id, storage):
                 # so settle the row rather than retry it forever. The staged object is still deleted below.
                 uri = None
                 logger.warning('Upload session %s has an undecryptable session URI; cancelling without it', row.id)
+            if uri and not _is_gcs_session(uri):
+                # A presigned S3 PUT (begun before the store moved back to GCS) has no session to cancel and cannot be
+                # revoked; it expires with its hour. Only the staged object is deleted below.
+                uri = None
             if uri:
                 validate_gcs_session_uri(uri)
                 response = requests.delete(uri, timeout=15, allow_redirects=False)
