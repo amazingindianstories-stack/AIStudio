@@ -3,11 +3,14 @@ name: CI
 # Mirrors scripts/release/release_gate.sh on GitHub-hosted runners, plus the
 # Playwright suite through Django. Disposable database and mock providers only;
 # no repository secret is used.
+#
+# Manual fallback only: GitHub runs nothing here on push or pull request. The required
+# check before every pull request is `scripts/ci-local.sh`, which runs these same steps on
+# the author's machine; start this workflow by hand (Actions > CI > Run workflow) when a
+# hosted run is wanted.
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
