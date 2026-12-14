@@ -295,6 +295,7 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
         mask_edit = submission.get('maskEdit')
         layers_opt = submission.get('layers')
         session = nb3_interactions.uses_session(item)
+        followup = bool(submission.get('threadParentId'))
         if task == 'UPSCALE':
             # Direct UPSCALE forbids any text prompt; pass only the source image(s).
             if not references:
@@ -305,10 +306,10 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                        'imageSize': size, 'modelDisplay': model, 'task': 'UPSCALE'}
             count = 1
         else:
-            assembled = ({'groups': [], 'instruction': prompt} if session and (item.image_parent_id or item.task_id) else
+            assembled = ({'groups': [], 'instruction': prompt} if followup or (session and item.task_id) else
                          assemble(with_ratio=not (options.get('dimensions') or options.get('automaticAspect'))))
             media_parts = []
-            files = [] if session and (item.image_parent_id or item.task_id) else submission.get('generationReferenceFiles') or []
+            files = [] if followup or (session and item.task_id) else submission.get('generationReferenceFiles') or []
             for index, ref in enumerate(files):
                 signal.check()
                 media = deps.storage().read_as_base64(ref, max_bytes=REFERENCE_FILE_BYTES)
@@ -327,20 +328,19 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                 payload['task'] = task
             if layers_opt:
                 payload['layers'] = layers_opt
-            count = 1 if (session or mask_edit or task or layers_opt or advanced) else (bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1)
+            count = 1 if (session or followup or mask_edit or task or layers_opt or advanced) else (bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1)
         def generate():
+            task_id = item.task_id
+            if followup and not task_id:
+                from .image_threads import parent_for_execution
+                parent = parent_for_execution(item)
+                if submission.get('threadSeed'):
+                    payload['mediaParts'] = [{'inlineData': deps.storage().read_as_base64(parent.url)}]
+                else:
+                    payload['previousInteractionId'] = parent.task_id
             if not session:
                 return deps.gemini_generate(payload, signal=signal, env=env)
-            task_id = item.task_id
             if not task_id:
-                if item.image_parent_id:
-                    from .image_threads import parent_for_execution
-                    parent = parent_for_execution(item)
-                    if nb3_interactions.uses_session(parent):
-                        payload['previousInteractionId'] = parent.task_id
-                    else:
-                        # A face-judged best-of parent has no provider session: start one from its chosen image.
-                        payload['mediaParts'] = [{'inlineData': deps.storage().read_as_base64(parent.url)}]
                 started = deps.now()
                 accepted = deps.interaction_create(payload, signal=signal, env=env)
                 task_id = accepted['id']

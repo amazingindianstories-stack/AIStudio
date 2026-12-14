@@ -464,23 +464,28 @@ class NB3SessionExecutionTests(TestCase):
         self.deps.assemble.assert_not_called()
         self.deps.interaction_retrieve.assert_called_once_with('already-accepted', signal=self.signal, env={})
 
-    def test_followup_chains_a_session_parent_and_seeds_a_new_session_from_a_best_of_parent(self):
+    def test_followup_chains_or_sends_the_parent_image_as_admitted(self):
         self.session()
         self.item.image_parent_id = 'parent'
         url = self.storage.upload_buffer(png(), 'generations/parent/chosen.png', 'png')
-        sessions = (SimpleNamespace(task_id='parent-turn', url=url, submission_input={'interactionSession': True}),
-                    SimpleNamespace(task_id=None, url=url, submission_input={'interactionSession': False}))
+        parent = SimpleNamespace(task_id='parent-turn', url=url, submission_input={'interactionSession': True})
         payloads = []
-        for parent in sessions:
+        for admitted in ({'interactionSession': True}, {'interactionSession': True, 'threadSeed': True},
+                         {'interactionSession': False, 'threadSeed': True}):
+            self.item.submission_input = {**admitted, 'threadParentId': 'parent', 'generationOptions': {}}
             self.deps.interaction_create.reset_mock()
+            self.deps.gemini_generate.reset_mock()
             with patch('apps.generation.services.image_threads.parent_for_execution', return_value=parent):
                 self.assertEqual(self.execute(on_task=lambda *args, **kwargs: None)['status'], 'succeeded')
-            payloads.append(self.deps.interaction_create.call_args.args[0])
+            sent = self.deps.interaction_create if admitted['interactionSession'] else self.deps.gemini_generate
+            sent.assert_called_once()
+            payloads.append(sent.call_args.args[0])
         self.deps.assemble.assert_not_called()
         self.assertEqual((payloads[0]['previousInteractionId'], payloads[0]['mediaParts']), ('parent-turn', []))
-        self.assertNotIn('previousInteractionId', payloads[1])
-        self.assertEqual(base64.b64decode(payloads[1]['mediaParts'][0]['inlineData']['data']), png())
-        self.assertEqual(payloads[1]['assembled'], {'groups': [], 'instruction': 'Original prompt'})
+        for payload in payloads[1:]:
+            self.assertNotIn('previousInteractionId', payload)
+            self.assertEqual(base64.b64decode(payload['mediaParts'][0]['inlineData']['data']), png())
+            self.assertEqual(payload['assembled'], {'groups': [], 'instruction': 'Original prompt'})
 
     def test_direct_upscale_stays_single_turn(self):
         self.session()

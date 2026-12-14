@@ -126,8 +126,10 @@ def submit_generation(actor, kind, body, *, idempotency_key=None, origin=None, a
     data, item = validated_generation(actor, kind, body)
     if thread_parent is not None:
         item.update(imageThreadId=str(thread_parent.image_thread_id), imageParentId=str(thread_parent.id))
-        item['submissionInput'].update(interactionSession=True, threadParentId=str(thread_parent.id),
-                                       threadId=str(thread_parent.image_thread_id))
+        from ..providers.nb3_interactions import followup_session
+        item['submissionInput'].update(followup_session(thread_parent, item.get('resolution'),
+                                                        item['submissionInput'].get('generationOptions') or {}),
+                                       threadParentId=str(thread_parent.id), threadId=str(thread_parent.image_thread_id))
     key = receipt_key(idempotency_key, actor.id)
     identifier, now = uuid.uuid4(), now_ms()
     try:

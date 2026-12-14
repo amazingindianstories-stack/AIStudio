@@ -29,7 +29,7 @@ def eligible(parent, now=None):
     if parent.status != 'succeeded':
         return False
     if not nb3_interactions.uses_session(parent):
-        # A face-judged best-of root has no provider session; its follow-up starts one from the chosen image.
+        # A face-judged best-of root or an oversized follow-up has no provider session; its follow-up sends its image.
         return bool(parent.url)
     now = now_ms() if now is None else now
     return bool(parent.task_id and parent.interaction_expires_at and parent.interaction_expires_at > now)
@@ -133,5 +133,5 @@ def delete_thread(actor, identifier):
 def cleanup_expired(*, now=None):
     # Local only: Google deletes each stored interaction at its own seven-day TTL.
     now = now_ms() if now is None else now
-    expired = Generation.objects.filter(interaction_expires_at__lte=now).exclude(status__in=('queued', 'running'))
+    expired = Generation.objects.filter(image_thread_id__isnull=False, interaction_expires_at__lte=now).exclude(status__in=('queued', 'running'))
     return {'ok': True, 'expired': expired.update(interaction_expires_at=None, updated_at=now)}

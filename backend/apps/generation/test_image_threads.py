@@ -200,7 +200,7 @@ class ImageThreadTests(TransactionTestCase):
             image_threads.followup(self.user, str(root.id), 'Make it blue')
         self.assertEqual(submit.call_args.kwargs['thread_parent'].id, root.id)
         contract = paid_guard.execution_contract(SimpleNamespace(user_id=self.user.id, kind='image', model='Nano Banana 3',
-            submission_input={'interactionSession': True, 'threadParentId': str(root.id), 'threadId': str(root.id)}))
+            submission_input={'interactionSession': True, 'threadSeed': True, 'threadParentId': str(root.id), 'threadId': str(root.id)}))
         with patch.dict('os.environ', {'GCP_PROJECT_ID': 'mock-project'}):
             quote = paid_guard.quote_for(contract, {'approved_scope': paid_guard.UNLIMITED_SCOPE, 'unlimited_new_jobs': True})
         self.assertEqual(quote['provider_payload_allowed_values']['previous_interaction_id'], [None])
@@ -221,28 +221,36 @@ class ImageThreadTests(TransactionTestCase):
         self.assertTrue(quote['allowed_paid_endpoints'][0].endswith('/locations/global/interactions'))
         self.assertEqual(quote['provider_payload_allowed_values']['model'], ['gemini-nano-banana-3'])
 
-    def test_cancel_accepted_session_queries_then_confirms_without_losing_cost(self):
+    def cancel_with_provider(self, *responses):
         from .services import cancellation
-        from unittest.mock import Mock
         self.root.status = 'running'
         self.root.save(update_fields=['status'])
-        query = Mock(side_effect=[{'status': 'running'}, {'status': 'cancelled'}])
-        cancel = Mock()
-        current, _ = cancellation.cancel_generation(self.root.id, self.user, env={}, adapters={'nb3': (query, cancel)})
-        self.assertEqual((current.status, current.cancellation_state, current.cost_cents), ('cancelled', 'confirmed', 6))
-        self.assertEqual(current.cost_basis, 'cancelled_billing_unconfirmed')
-        cancel.assert_called_once()
+        transport = ScriptedTransport(*responses)
+        with patch('apps.generation.providers.omni.authentication', return_value=('https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global/interactions', {})), \
+                patch('apps.generation.providers.nb3_interactions.HttpTransport', return_value=transport):
+            current, message = cancellation.cancel_generation(self.root.id, self.user, env={})
+        return current, message, [call[0][:2] for call in transport.calls]
 
-    def test_completed_session_is_not_cancelled_and_is_left_for_worker_to_save(self):
-        from .services import cancellation
-        from unittest.mock import Mock
-        self.root.status = 'running'
-        self.root.save(update_fields=['status'])
-        cancel = Mock()
-        current, _ = cancellation.cancel_generation(self.root.id, self.user, env={},
-            adapters={'nb3': (Mock(return_value={'status': 'succeeded'}), cancel)})
-        self.assertEqual(current.status, 'running')
-        cancel.assert_not_called()
+    def test_cancel_sends_only_the_cancel_and_leaves_confirmation_to_the_worker(self):
+        current, message, calls = self.cancel_with_provider(HttpResult(200, b'{}'))
+        self.assertEqual(calls, [('POST', 'https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global/interactions/turn-one/cancel')])
+        self.assertEqual((current.status, current.cancellation_state, current.cost_cents), ('running', 'requested', 6))
+        self.assertIsNotNone(current.next_poll_at)
+        self.assertEqual(message, 'Cancellation requested. Waiting for the provider to confirm the outcome.')
+
+    def test_refused_cancel_of_a_finished_session_is_left_for_worker_to_save(self):
+        current, _, calls = self.cancel_with_provider(HttpResult(400, b'{}'))
+        self.assertEqual([method for method, _ in calls], ['POST'])
+        self.assertEqual((current.status, current.cancellation_state), ('running', 'refused'))
+
+    def test_followup_chains_while_the_history_fits_and_otherwise_sends_the_parent_image(self):
+        turn = provider.output_bytes('4K', {})
+        parent = SimpleNamespace(resolution='4K', submission_input={'interactionSession': True})
+        self.assertEqual(provider.followup_session(parent, '4K', {}), {'interactionSession': True, 'chainBytes': 2 * turn})
+        parent.submission_input['chainBytes'] = 4 * turn
+        self.assertEqual(provider.followup_session(parent, '4K', {}), {'interactionSession': True, 'threadSeed': True, 'chainBytes': 2 * turn})
+        best_of = SimpleNamespace(resolution='2K', submission_input={'interactionSession': False})
+        self.assertTrue(provider.followup_session(best_of, '2K', {})['threadSeed'])
 
 
 class ImageThreadMigrationTests(TransactionTestCase):
@@ -297,6 +305,7 @@ class ImageThreadHTTPTests(TransactionTestCase):
         self.assertEqual(row.cost_cents, quote.json()['costCents'])
         self.assertEqual(row.submission_input['generationOptions'], {'thinkingLevel': 'HIGH'})
         self.assertEqual(row.submission_input['threadParentId'], str(root.id))
+        self.assertEqual((row.submission_input['interactionSession'], row.submission_input.get('threadSeed')), (True, None))
         again = self.client.post('/api/generate/image/follow-up', body, content_type='application/json', HTTP_IDEMPOTENCY_KEY='image-thread-idempotency')
         self.assertEqual(again.status_code, 200, again.content)
         self.assertEqual(again.json()['id'], str(row.id))
@@ -332,6 +341,27 @@ class ImageThreadHTTPTests(TransactionTestCase):
         row = Generation.objects.get(pk=followup.json()['id'])
         self.assertEqual((row.image_thread_id, row.image_parent_id), (root.id, root.id))
         self.assertIs(row.submission_input['interactionSession'], True)
+        self.assertIs(row.submission_input['threadSeed'], True)
+
+    def test_8k_followup_of_an_8k_session_is_a_single_turn_seeded_with_the_parent_image(self):
+        from apps.generation.providers import gemini
+        self.cookie()
+        first = self.client.post('/api/generate/image', {'model': 'Nano Banana 3', 'prompt': 'A teapot',
+            'aspectRatio': '4:5', 'resolution': '8K'}, content_type='application/json')
+        self.assertEqual(first.status_code, 200, first.content)
+        root = Generation.objects.get(pk=first.json()['id'])
+        self.assertIs(root.submission_input['interactionSession'], True)
+        Generation.objects.filter(pk=root.id).update(status='succeeded', task_id='native-8k', url='/api/media/8k.png',
+                                                     interaction_expires_at=now_ms() + provider.TTL_MS)
+        followup = self.client.post('/api/generate/image/follow-up', {'parentId': str(root.id), 'prompt': 'Make it blue'},
+                                    content_type='application/json', HTTP_IDEMPOTENCY_KEY='8k-follow-up')
+        self.assertEqual(followup.status_code, 200, followup.content)
+        row = Generation.objects.get(pk=followup.json()['id'])
+        self.assertEqual((row.resolution, row.image_thread_id, row.image_parent_id), ('8K', root.id, root.id))
+        self.assertEqual((row.submission_input['interactionSession'], row.submission_input['threadSeed']), (False, True))
+        with patch.dict('os.environ', {'GCP_PROJECT_ID': 'mock-project'}):
+            quote = paid_guard.quote_for(paid_guard.execution_contract(row), {'approved_scope': paid_guard.UNLIMITED_SCOPE, 'unlimited_new_jobs': True})
+            self.assertEqual(quote['allowed_paid_endpoints'], [gemini.endpoint('Nano Banana 3', streaming=True)])
 
     def test_thread_routes_accept_only_their_own_methods(self):
         self.cookie()

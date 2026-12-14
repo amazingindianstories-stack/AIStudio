@@ -11,10 +11,39 @@ from apps.integrations.transport import HttpTransport, ProviderError
 from . import gemini, omni
 
 TTL_MS = 7 * 24 * 60 * 60 * 1000
+RESPONSE_LIMIT = 256 * 1024 * 1024
+# A chained GET returns every turn inline. The margin covers text, thoughts, small references and JSON framing.
+CHAIN_BUDGET = RESPONSE_LIMIT - 32 * 1024 * 1024
+LARGEST_8K_BYTES = 155 * 1000 * 1000
 
 
 def uses_session(item):
     return bool((getattr(item, 'submission_input', None) or {}).get('interactionSession'))
+
+
+def output_bytes(resolution, options):
+    """Worst-case inline (base64) size of one image turn: uncompressed RGBA, or the guide's largest PNG per preset."""
+    if options.get('dimensions'):
+        raw = options['dimensions']['width'] * options['dimensions']['height'] * 4
+    else:
+        raw = LARGEST_8K_BYTES // {'8K': 1, '4K': 4, '2K': 16, '1080p': 16}.get(resolution, 64)
+    return raw * 4 // 3
+
+
+def chain_bytes(item):
+    metadata = getattr(item, 'submission_input', None) or {}
+    return metadata.get('chainBytes') or output_bytes(item.resolution, metadata.get('generationOptions') or {})
+
+
+def followup_session(parent, resolution, options):
+    """Chain only while the whole history stays retrievable. Otherwise send the parent's image into a new session,
+    or into a single generateContent turn when even that session could not be retrieved."""
+    turn = output_bytes(resolution, options)
+    if uses_session(parent) and chain_bytes(parent) + turn <= CHAIN_BUDGET:
+        return {'interactionSession': True, 'chainBytes': chain_bytes(parent) + turn}
+    if 2 * turn <= CHAIN_BUDGET:
+        return {'interactionSession': True, 'threadSeed': True, 'chainBytes': 2 * turn}
+    return {'interactionSession': False, 'threadSeed': True}
 
 
 def snake(name):
@@ -96,7 +125,7 @@ def request(method, task_id=None, *, body=None, action=None, env=None, signal=No
     endpoint, headers = omni.authentication(os.environ if env is None else env)
     url = endpoint + ('/' + quote(task_id, safe='') if task_id else '') + ('/' + action if action else '')
     transport = transport or HttpTransport(allowed_hosts=['aiplatform.googleapis.com'], timeout=300,
-                                          max_response_bytes=256 * 1024 * 1024)
+                                          max_response_bytes=RESPONSE_LIMIT)
     response = transport.request(method, url, headers={**headers, 'Content-Type': 'application/json'}, body=body, signal=signal)
     if method == 'DELETE' and response.status in (404, 410):
         return {}
@@ -134,11 +163,6 @@ def cancel(task_id, **kwargs):
 
 def delete(task_id, **kwargs):
     return request('DELETE', task_id, **kwargs)
-
-
-def status(task_id, **kwargs):
-    result = retrieve(task_id, **kwargs)
-    return {'status': omni.map_status(result.get('status'))}
 
 
 def image_result(result):
