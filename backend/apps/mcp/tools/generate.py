@@ -75,8 +75,8 @@ def image_schema():
         'seed': SEED,
         'referenceIds': references(max((m.get('capabilities', {}).get('maxReferenceImages', 0) for m in models), default=0), 'image'),
         'task': {'enum': ['SVG_LAYERING'], 'description': 'Optional specialized task for models that support svgLayering.'},
-        'layers': obj({'maxImages': {'type': 'integer', 'minimum': 2, 'maximum': 100}},
-                      description='Optional raster layer decomposition for models that support layerDecomposition.'),
+        'layers': {**obj({'maxImages': {'type': 'integer', 'minimum': 2, 'maximum': 100}}),
+                   'description': 'Optional raster layer decomposition for models that support layerDecomposition.'},
         'baseImageId': {**UUID, 'description': 'Base image generation or upload id for hard mask editing (requires maskImageId).'},
         'maskImageId': {**UUID, 'description': 'Binary PNG mask generation or upload id for hard mask editing (requires baseImageId).'},
         **LOCATION, **paid.PAID_CONTROLS}, ('prompt',))
