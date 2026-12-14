@@ -200,16 +200,24 @@ def outputs_of(item, resolved, *, variants, until=None):
     if not isinstance(layers, list):
         return outputs
     stem = (item.get('filename') or item['id']).rsplit('.', 1)[0]
+    pieces = []
     for index, layer in enumerate(layers):
         if not isinstance(layer, dict) or not isinstance(layer.get('url'), str):
             continue
         svg = layer.get('mimeType') == 'image/svg+xml' or layer['url'].split('?', 1)[0].endswith('.svg')
         filename = f'{stem}_editable_svg.svg' if svg else f'{stem}_layer_{index + 1}.png'
-        piece = {**item, 'url': layer['url'], 'filename': filename}
-        signed = links.resolve(piece, ('original',) if svg else variants, measure='original' in variants, until=until)
-        if signed is None:
+        pieces.append((index, layer, svg, {**item, 'url': layer['url'], 'filename': filename}))
+    signed = {}
+    for svg in (False, True):
+        group = [piece for piece in pieces if piece[2] == svg]
+        if group:
+            found = links.resolve_many([piece[3] for piece in group], ('original',) if svg else variants,
+                                       measure='original' in variants, until=until)
+            signed.update(zip((piece[0] for piece in group), found))
+    for index, layer, svg, piece in pieces:
+        if signed[index] is None:
             continue
-        output = output_of(piece, signed, variants=('original',) if svg else variants)
+        output = output_of(piece, signed[index], variants=('original',) if svg else variants)
         output.update(role='svg' if svg else 'layer', layerIndex=index, zIndex=layer.get('zIndex'),
                       resourceUri=resource_uri(item['id']))
         for key in ('label', 'boundingBox', 'textRecognition'):
