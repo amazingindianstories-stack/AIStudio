@@ -24,7 +24,8 @@ def cancel(request):
         return Response({'error': 'Invalid generation id.'}, status=400)
     except CancelError as error:
         return Response({'error': str(error)}, status=error.status)
+    from .services.mask_regions import chain
     response = Response({'item': generation_item(item), 'message': message},
-        status=200 if item.status == 'cancelled' else 202 if item.cancellation_state in ('requested', 'uncertain') else 409)
+        status=200 if chain(item) or item.status == 'cancelled' else 202 if item.cancellation_state in ('requested', 'uncertain') else 409)
     response['Cache-Control'] = 'no-store'
     return renew_session(request, response)

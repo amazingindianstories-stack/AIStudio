@@ -98,6 +98,10 @@ def resolve_submission_references(body, actor_id):
     if isinstance(mask, dict):
         result['imageMask'] = {**mask, **{name: resolve(mask[name], purposes['referenceImages'])
                                           for name in ('baseImage', 'mask') if name in mask}}
+        if isinstance(mask.get('regions'), list):
+            result['imageMask']['regions'] = [
+                {**region, 'mask': resolve(region['mask'], purposes['referenceImages'])}
+                if isinstance(region, dict) and 'mask' in region else region for region in mask['regions']]
     return result
 
 

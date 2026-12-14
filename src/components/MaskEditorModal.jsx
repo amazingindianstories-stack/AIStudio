@@ -5,232 +5,198 @@ import { Eraser, Paintbrush, RotateCcw, Upload, X } from "lucide-react";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
-const TINT_RGB = [239, 68, 68];
-const TINT_ALPHA = 145 / 255;
+const COLORS = ['#ef4444', '#38bdf8', '#a78bfa', '#fbbf24'];
 
-/**
- * Interactive binary mask editor for hard mask-based editing (BASE_IMAGE + MASK).
- * White pixels in the exported PNG mark editable regions; black pixels preserve the base image.
- */
+function binaryMask(canvas) {
+  const result = document.createElement('canvas');
+  result.width = canvas.width;
+  result.height = canvas.height;
+  const ctx = result.getContext('2d');
+  const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+  let painted = false;
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const value = pixels.data[i] > 127 ? 255 : 0;
+    painted ||= value === 255;
+    pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = value;
+    pixels.data[i + 3] = 255;
+  }
+  ctx.putImageData(pixels, 0, 0);
+  return { url: result.toDataURL('image/png'), painted };
+}
+
+/** Independent binary layers are submitted as sequential native NB3 edits. */
 export function MaskEditorModal() {
   const target = useStore((s) => s.maskEditorTarget);
   const closeMaskEditor = useStore((s) => s.closeMaskEditor);
   const applyImageMask = useStore((s) => s.applyImageMask);
-
   const displayCanvasRef = useRef(null);
-  const maskCanvasRef = useRef(null);
-  const tintCanvasRef = useRef(null);
   const baseImageRef = useRef(null);
+  const layersRef = useRef([]);
   const fileInputRef = useRef(null);
   const drawingRef = useRef(false);
   const lastPointRef = useRef(null);
-
-  const [tool, setTool] = useState("brush");
+  const [layers, setLayers] = useState([]);
+  const [selected, setSelected] = useState(0);
+  const [tool, setTool] = useState('brush');
   const [brushSize, setBrushSize] = useState(40);
   const [hasStrokes, setHasStrokes] = useState(false);
   const [dimensions, setDimensions] = useState(null);
-  const [loadError, setLoadError] = useState("");
+  const [loadError, setLoadError] = useState('');
+  const [formError, setFormError] = useState('');
 
+  const syncLayers = () => setLayers(layersRef.current.map(({ tag, instruction, color }) => ({ tag, instruction, color })));
   const renderComposite = () => {
     const display = displayCanvasRef.current;
-    const mask = maskCanvasRef.current;
-    const img = baseImageRef.current;
-    if (!display || !mask || !img) return;
-    const ctx = display.getContext("2d");
-    ctx.clearRect(0, 0, display.width, display.height);
-    ctx.drawImage(img, 0, 0, display.width, display.height);
-    if (tintCanvasRef.current) {
-      ctx.globalAlpha = TINT_ALPHA;
-      ctx.drawImage(tintCanvasRef.current, 0, 0, display.width, display.height);
-      ctx.globalAlpha = 1;
+    if (!display || !baseImageRef.current) return;
+    const ctx = display.getContext('2d');
+    ctx.globalAlpha = 1;
+    ctx.drawImage(baseImageRef.current, 0, 0, display.width, display.height);
+    for (const layer of layersRef.current) {
+      const tint = document.createElement('canvas');
+      tint.width = display.width;
+      tint.height = display.height;
+      const tctx = tint.getContext('2d');
+      const pixels = layer.canvas.getContext('2d').getImageData(0, 0, tint.width, tint.height);
+      const rgb = layer.color.match(/\w\w/g).map((value) => parseInt(value, 16));
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        const alpha = pixels.data[i] > 127 ? 145 : 0;
+        pixels.data.set([...rgb, alpha], i);
+      }
+      tctx.putImageData(pixels, 0, 0);
+      ctx.drawImage(tint, 0, 0);
     }
   };
 
-  const rebuildTint = () => {
-    const mask = maskCanvasRef.current;
-    const tint = tintCanvasRef.current;
-    if (!mask || !tint) return;
-    const maskData = mask.getContext("2d").getImageData(0, 0, mask.width, mask.height).data;
-    const tctx = tint.getContext("2d");
-    const tintData = tctx.createImageData(tint.width, tint.height);
-    const data = tintData.data;
-    for (let i = 0; i < maskData.length; i += 4) {
-      if (maskData[i] > 127) {
-        data[i] = TINT_RGB[0];
-        data[i + 1] = TINT_RGB[1];
-        data[i + 2] = TINT_RGB[2];
-        data[i + 3] = 255;
-      }
-    }
-    tctx.putImageData(tintData, 0, 0);
+  const makeLayer = (width, height, color, values = {}) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, width, height);
+    return { tag: '', instruction: '', ...values, color, canvas };
   };
 
   useEffect(() => {
     if (!target?.url) return;
     let cancelled = false;
-    setLoadError("");
+    setLoadError('');
+    setFormError('');
     setHasStrokes(false);
     setDimensions(null);
-
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      if (cancelled) return;
-      baseImageRef.current = img;
-      const w = img.naturalWidth || 1024;
-      const h = img.naturalHeight || 1024;
-      setDimensions({ width: w, height: h });
-
-      const display = displayCanvasRef.current;
-      const mask = document.createElement("canvas");
-      mask.width = w;
-      mask.height = h;
-      const mctx = mask.getContext("2d");
-      mctx.fillStyle = "#000000";
-      mctx.fillRect(0, 0, w, h);
-      maskCanvasRef.current = mask;
-      const tint = document.createElement("canvas");
-      tint.width = w;
-      tint.height = h;
-      tintCanvasRef.current = tint;
-
-      if (display) {
-        display.width = w;
-        display.height = h;
-      }
-
-      if (target.existingMask) {
-        const maskImg = new Image();
-        maskImg.onload = () => {
-          if (cancelled) return;
-          mctx.drawImage(maskImg, 0, 0, w, h);
-          rebuildTint();
-          setHasStrokes(true);
-          renderComposite();
-        };
-        maskImg.src = target.existingMask;
-      } else {
+    setSelected(0);
+    layersRef.current = [];
+    setLayers([]);
+    const load = (url) => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Could not load image for mask editing.'));
+      img.src = url;
+    });
+    (async () => {
+      try {
+        const img = await load(target.url);
+        const entries = target.existingRegions || [{ mask: target.existingMask }];
+        const loaded = await Promise.all(entries.map(async (entry, i) => {
+          const layer = makeLayer(img.naturalWidth, img.naturalHeight, COLORS[i], entry);
+          if (entry.mask) layer.canvas.getContext('2d').drawImage(await load(entry.mask), 0, 0, img.naturalWidth, img.naturalHeight);
+          return layer;
+        }));
+        if (cancelled) return;
+        baseImageRef.current = img;
+        layersRef.current = loaded;
+        syncLayers();
+        setDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+        displayCanvasRef.current.width = img.naturalWidth;
+        displayCanvasRef.current.height = img.naturalHeight;
+        setHasStrokes(loaded.some((layer) => binaryMask(layer.canvas).painted));
         renderComposite();
+      } catch (error) {
+        if (!cancelled) setLoadError(error.message);
       }
-    };
-    img.onerror = () => {
-      if (!cancelled) setLoadError("Could not load image for mask editing.");
-    };
-    img.src = target.url;
-
-    return () => {
-      cancelled = true;
-    };
+    })();
+    return () => { cancelled = true; };
   }, [target]);
 
   if (!target) return null;
-
+  const selectedLayer = layers[selected];
   const canvasPoint = (e) => {
-    const display = displayCanvasRef.current;
-    if (!display) return null;
-    const rect = display.getBoundingClientRect();
-    if (!rect.width || !rect.height) return null;
-    return {
-      x: ((e.clientX - rect.left) / rect.width) * display.width,
-      y: ((e.clientY - rect.top) / rect.height) * display.height,
-    };
+    const canvas = displayCanvasRef.current;
+    const rect = canvas?.getBoundingClientRect();
+    if (!dimensions || !rect?.width || !rect.height) return null;
+    return { x: (e.clientX - rect.left) / rect.width * canvas.width, y: (e.clientY - rect.top) / rect.height * canvas.height };
   };
-
   const paintSegment = (from, to) => {
-    const mask = maskCanvasRef.current;
-    const tint = tintCanvasRef.current;
-    if (!mask || !tint) return;
-    const scale = Math.max(mask.width, mask.height) / 1024;
-    const width = brushSize * Math.max(0.5, scale);
-    const stroke = (ctx, color, operation) => {
-      ctx.globalCompositeOperation = operation;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      ctx.moveTo(from.x, from.y);
-      ctx.lineTo(to.x, to.y);
-      ctx.stroke();
-      ctx.globalCompositeOperation = "source-over";
-    };
-    const brush = tool === "brush";
-    stroke(mask.getContext("2d"), brush ? "#ffffff" : "#000000", "source-over");
-    stroke(tint.getContext("2d"), `rgb(${TINT_RGB.join(",")})`, brush ? "source-over" : "destination-out");
+    const layer = layersRef.current[selected];
+    if (!layer) return;
+    const ctx = layer.canvas.getContext('2d');
+    ctx.strokeStyle = tool === 'brush' ? '#ffffff' : '#000000';
+    ctx.lineWidth = brushSize * Math.max(0.5, Math.max(layer.canvas.width, layer.canvas.height) / 1024);
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
     setHasStrokes(true);
+    setFormError('');
     renderComposite();
   };
-
   const handlePointerDown = (e) => {
-    const pt = canvasPoint(e);
-    if (!pt) return;
+    const point = canvasPoint(e);
+    if (!point) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     drawingRef.current = true;
-    lastPointRef.current = pt;
-    paintSegment(pt, pt);
+    lastPointRef.current = point;
+    paintSegment(point, point);
   };
-
   const handlePointerMove = (e) => {
     if (!drawingRef.current) return;
-    const pt = canvasPoint(e);
-    if (!pt) return;
-    paintSegment(lastPointRef.current || pt, pt);
-    lastPointRef.current = pt;
+    const point = canvasPoint(e);
+    if (!point) return;
+    paintSegment(lastPointRef.current || point, point);
+    lastPointRef.current = point;
   };
-
-  const handlePointerUp = () => {
-    drawingRef.current = false;
-    lastPointRef.current = null;
-  };
-
+  const handlePointerUp = () => { drawingRef.current = false; lastPointRef.current = null; };
   const clearMask = () => {
-    const mask = maskCanvasRef.current;
-    if (!mask) return;
-    const mctx = mask.getContext("2d");
-    mctx.fillStyle = "#000000";
-    mctx.fillRect(0, 0, mask.width, mask.height);
-    tintCanvasRef.current?.getContext("2d").clearRect(0, 0, mask.width, mask.height);
-    setHasStrokes(false);
+    const canvas = layersRef.current[selected]?.canvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     renderComposite();
   };
-
-  const handleUploadMask = (file) => {
-    if (!file || !maskCanvasRef.current) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const mask = maskCanvasRef.current;
-        const mctx = mask.getContext("2d");
-        mctx.fillStyle = "#000000";
-        mctx.fillRect(0, 0, mask.width, mask.height);
-        mctx.drawImage(img, 0, 0, mask.width, mask.height);
-        // Binarize to pure black/white as required by NB3 hard mask editing.
-        const imgData = mctx.getImageData(0, 0, mask.width, mask.height);
-        const data = imgData.data;
-        for (let i = 0; i < data.length; i += 4) {
-          const lum = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
-          const v = lum > 127 ? 255 : 0;
-          data[i] = v;
-          data[i + 1] = v;
-          data[i + 2] = v;
-          data[i + 3] = 255;
-        }
-        mctx.putImageData(imgData, 0, 0);
-        rebuildTint();
-        setHasStrokes(true);
-        renderComposite();
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
+  const updateLayer = (key, value) => {
+    layersRef.current[selected][key] = value;
+    setFormError('');
+    syncLayers();
   };
-
+  const handleUploadMask = async (file) => {
+    const layer = layersRef.current[selected];
+    if (!file || !layer) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const ctx = layer.canvas.getContext('2d');
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, layer.canvas.width, layer.canvas.height);
+      ctx.drawImage(img, 0, 0, layer.canvas.width, layer.canvas.height);
+      setHasStrokes(true);
+      renderComposite();
+      URL.revokeObjectURL(url);
+    };
+    img.onerror = () => { setFormError('Could not load mask PNG.'); URL.revokeObjectURL(url); };
+    img.src = url;
+  };
   const applyMask = () => {
-    const mask = maskCanvasRef.current;
-    if (!mask) return;
-    const maskDataUrl = mask.toDataURL("image/png");
-    applyImageMask({ baseImage: target.url, mask: maskDataUrl });
+    const regions = layersRef.current.map((layer) => ({ tag: layer.tag.trim(), instruction: layer.instruction.trim(), ...binaryMask(layer.canvas) }));
+    if (regions.some((region) => !region.painted)) return setFormError('Paint an area in every region, or delete empty regions.');
+    const tagged = regions.length > 1 || regions.some((region) => region.tag || region.instruction);
+    if (tagged && regions.some((region) => !region.tag || !region.instruction)) return setFormError('Give every region a tag and an instruction.');
+    if (new Set(regions.map((region) => region.tag.toLowerCase())).size !== regions.length) return setFormError('Use a unique tag for each region.');
+    applyImageMask({ baseImage: target.url, ...(tagged
+      ? { regions: regions.map(({ tag, instruction, url }) => ({ tag, instruction, mask: url })) }
+      : { mask: regions[0].url }) });
     closeMaskEditor();
     target.onApplied?.();
   };
@@ -242,10 +208,10 @@ export function MaskEditorModal() {
       aria-label="Edit mask"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-ink-850 shadow-panel">
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-line bg-ink-850 shadow-panel">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <div>
-            <h2 className="text-sm font-semibold text-white">Paint Edit Mask</h2>
+            <h2 className="text-sm font-semibold text-white">Paint Edit Masks</h2>
             <p className="text-[11px] text-white/55">
               Paint over the area to change. Unpainted pixels stay preserved.
               {dimensions ? ` · ${dimensions.width} × ${dimensions.height}` : ""}
@@ -321,6 +287,43 @@ export function MaskEditorModal() {
           </button>
         </div>
 
+        <div className="border-b border-line px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2" aria-label="Mask regions">
+            {layers.map((layer, index) => (
+              <button type="button" key={layer.color} aria-pressed={selected === index}
+                onClick={() => { handlePointerUp(); setSelected(index); }}
+                className={cn("flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs", selected === index ? "border-white/50 bg-white/10 text-white" : "border-line text-white/60")}>
+                <span className="h-2.5 w-2.5 rounded-full" style={{ background: layer.color }} />
+                {layer.tag || `Region ${index + 1}`}
+              </button>
+            ))}
+            <button type="button" disabled={!dimensions || layers.length >= 4}
+              className="rounded-lg px-2 py-1.5 text-xs text-brand disabled:opacity-40"
+              onClick={() => {
+                handlePointerUp();
+                const color = COLORS.find((value) => !layersRef.current.some((layer) => layer.color === value));
+                layersRef.current.push(makeLayer(dimensions.width, dimensions.height, color));
+                setSelected(layersRef.current.length - 1); syncLayers();
+              }}>Add region</button>
+            <button type="button" disabled={layers.length <= 1} className="ml-auto text-xs text-red-300 disabled:opacity-40"
+              onClick={() => { handlePointerUp(); layersRef.current.splice(selected, 1); setSelected(Math.max(0, selected - 1)); syncLayers(); renderComposite(); }}>
+              Delete region
+            </button>
+          </div>
+          {selectedLayer && <div className="mt-3 grid gap-3 sm:grid-cols-[12rem_1fr]">
+            <label className="text-xs text-white/60">Tag name
+              <input aria-label="Region tag" maxLength={80} value={selectedLayer.tag} onChange={(e) => updateLayer('tag', e.target.value)}
+                placeholder="e.g. Shirt" className="mt-1 w-full rounded-lg border border-line bg-ink-950 px-3 py-2 text-white" />
+            </label>
+            <label className="text-xs text-white/60">What should happen here?
+              <input aria-label="Region instruction" maxLength={2000} value={selectedLayer.instruction} onChange={(e) => updateLayer('instruction', e.target.value)}
+                placeholder="e.g. Change to blue linen" className="mt-1 w-full rounded-lg border border-line bg-ink-950 px-3 py-2 text-white" />
+            </label>
+          </div>}
+          <p className="mt-2 text-[11px] text-white/50">Up to 4 regions, applied in order. Each tagged region is a separate paid edit. Leave both fields empty for a single plain mask.</p>
+          {formError && <p role="alert" className="mt-2 text-xs text-red-300">{formError}</p>}
+        </div>
+
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-ink-950 p-4">
           {loadError ? (
             <p role="alert" className="text-xs text-red-300">{loadError}</p>
@@ -331,7 +334,7 @@ export function MaskEditorModal() {
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              className="max-h-[65vh] max-w-full cursor-crosshair touch-none rounded-lg border border-line object-contain"
+              className="max-h-[48vh] max-w-full cursor-crosshair touch-none rounded-lg border border-line object-contain"
             />
           )}
         </div>
@@ -346,7 +349,7 @@ export function MaskEditorModal() {
           </button>
           <button
             type="button"
-            disabled={!hasStrokes || Boolean(loadError)}
+            disabled={!dimensions || !hasStrokes || Boolean(loadError)}
             onClick={applyMask}
             className="rounded-xl bg-brand px-4 py-2 text-xs font-semibold text-ink-950 disabled:cursor-not-allowed disabled:opacity-40"
           >

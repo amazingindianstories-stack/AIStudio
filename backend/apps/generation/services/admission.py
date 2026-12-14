@@ -168,6 +168,9 @@ def admit_job(identifier, *, now=None, owner=None, held=None):
         fresh = Generation.objects.filter(pk=identifier, status='queued').first()
         if fresh is None or (owner is not None and fresh.worker_lease_id != owner):
             return None
+        from .mask_regions import ready
+        if not ready(fresh):
+            return None
         multiplier = best_of_multiplier()
         current = snapshot(fresh, now=now, best_of=multiplier)
         if not current['user_eligible'] or current['running'] + current['older'] >= MAX_CONCURRENT[fresh.kind]:

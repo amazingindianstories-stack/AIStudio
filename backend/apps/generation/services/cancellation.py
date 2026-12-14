@@ -51,6 +51,9 @@ def provider_for(item, env=None):
 
 
 def can_cancel(item, env=None):
+    from .mask_regions import chain, rows
+    if chain(item):
+        return rows(item).filter(status='queued').exists()
     if item.status not in ACTIVE or not provider_for(item, env) or item.cancellation_state in UNSETTLED:
         return False
     if item.provider_status in ('SUBMISSION_PENDING', 'SUBMISSION_UNCERTAIN', 'DOWNLOAD_PENDING'):
@@ -82,6 +85,9 @@ def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=Non
             raise CancelError('Generation not found.', 404)
         if str(item.user_id) != str(actor.id) and actor.role != 'admin':
             raise CancelError('Only the owner or an admin can cancel this generation.', 403)
+        from .mask_regions import chain, cancel
+        if chain(item):
+            return cancel(item)
         if item.status == 'cancelled':
             return item, None
         if not provider_for(item, env):

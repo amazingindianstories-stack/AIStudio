@@ -162,11 +162,23 @@ def validate_gemini_options(item, body):
         if not capability(model, 'maskEditing', False):
             raise InvalidRequest(f'{name} does not support mask editing.')
         if not isinstance(mask, dict) or not isinstance(mask.get('baseImage'), str) or not mask['baseImage'].strip() \
-                or not isinstance(mask.get('mask'), str) or not mask['mask'].strip():
+                or ('regions' not in mask and (not isinstance(mask.get('mask'), str) or not mask['mask'].strip())):
             raise InvalidRequest('imageMask must include non-empty baseImage and mask strings.')
         if layers is not None or task is not None:
             raise InvalidRequest('Mask editing cannot be combined with layers or another imageTask.')
-        options['maskEdit'] = {'baseImage': mask['baseImage'].strip(), 'mask': mask['mask'].strip()}
+        if 'regions' in mask:
+            from .mask_regions import validate_regions
+            try:
+                options['maskEdit'] = {'baseImage': mask['baseImage'].strip(), 'regions': validate_regions(mask)}
+            except ValueError as error:
+                raise InvalidRequest(str(error)) from None
+        else:
+            options['maskEdit'] = {'baseImage': mask['baseImage'].strip(), 'mask': mask['mask'].strip()}
+        controls = body.get('imageGenerationOptions') or {}
+        if (body.get('imageReferenceFiles') or controls.get('youtubeUrl') or controls.get('systemInstruction')
+                or controls.get('dimensions') or controls.get('background') == 'transparent'
+                or body.get('imageBackground') == 'transparent' or controls.get('format') == 'jpeg'):
+            raise InvalidRequest('Hard mask edits require opaque PNG output without custom dimensions, system instructions, videos or documents.')
     if task is not None:
         if task == 'SVG_LAYERING':
             if not capability(model, 'svgLayering', False):
@@ -349,8 +361,18 @@ def prepare_image(item, body, identifier, user_id):
     submission_input = item.get('submissionInput')
     if isinstance(submission_input, dict) and isinstance(submission_input.get('maskEdit'), dict):
         mask_edit = submission_input['maskEdit']
-        saved_pair = save_reference_images([mask_edit['baseImage'], mask_edit['mask']], f'{identifier}-mask')
-        prepared['submissionInput'] = {**submission_input, 'maskEdit': {'baseImage': saved_pair[0], 'mask': saved_pair[1]}}
+        if mask_edit.get('regions'):
+            from .mask_regions import validate_images
+            try:
+                validate_images(mask_edit, get_storage())
+            except (ValueError, OSError) as error:
+                raise InvalidRequest(str(error)) from None
+            saved = save_reference_images([mask_edit['baseImage'], *[r['mask'] for r in mask_edit['regions']]], f'{identifier}-mask')
+            stored = {'baseImage': saved[0], 'regions': [{**r, 'mask': saved[i + 1]} for i, r in enumerate(mask_edit['regions'])]}
+        else:
+            saved = save_reference_images([mask_edit['baseImage'], mask_edit['mask']], f'{identifier}-mask')
+            stored = {'baseImage': saved[0], 'mask': saved[1]}
+        prepared['submissionInput'] = {**submission_input, 'maskEdit': stored}
     return prepared
 
 
@@ -376,7 +398,7 @@ def quote_image(item, body, user_id):
             require_single_layer_source(item, reference_count)
         except ValueError as error:
             raise InvalidRequest(str(error)) from error
-    return image_cost(item,references,reference_count)
+    return image_cost(item,references,reference_count) * len(((item.get('submissionInput') or {}).get('maskEdit') or {}).get('regions') or [None])
 
 
 def registered_portrait_ids(item, body):

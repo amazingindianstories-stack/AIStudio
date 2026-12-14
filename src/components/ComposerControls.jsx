@@ -1,4 +1,5 @@
 "use client";
+import { TaggedMaskQuote } from "./TaggedMaskQuote";
 import { ImageGenerationSettings } from "./ImageGenerationSettings";
 import { capability } from "@/lib/model-registry";
 
@@ -613,7 +614,8 @@ export function ImageOptionsSummary({ s }) {
       {s.mode === "image" && s.imageMask && supportsMaskEditing(s.model) && (
         <>
           <span className="composer-secondary-setting text-white/35">·</span>
-          <span className="composer-secondary-setting text-brand">Mask edit</span>
+          <span className="composer-secondary-setting text-brand">{s.imageMask.regions ? `${s.imageMask.regions.length} tagged regions` : "Mask edit"}</span>
+          <TaggedMaskQuote />
         </>
       )}
     </>
@@ -703,7 +705,7 @@ function ImageMaskSettings({ s }) {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => s.openMaskEditor({ url: s.imageMask.baseImage, existingMask: s.imageMask.mask })}
+              onClick={() => s.openMaskEditor({ url: s.imageMask.baseImage, existingMask: s.imageMask.mask, existingRegions: s.imageMask.regions })}
               className="flex items-center gap-1 rounded-lg bg-brand/20 px-2 py-1 text-[11px] font-medium text-brand hover:bg-brand/30"
             >
               <Paintbrush className="h-3 w-3" /> Edit mask
@@ -729,7 +731,7 @@ function ImageMaskSettings({ s }) {
       </div>
       {s.imageMask && (
         <p className="mt-1 text-[11px] text-white/60">
-          Hard binary mask attached; output matches base image dimensions.
+          {s.imageMask.regions ? s.imageMask.regions.map((region) => region.tag).join(" → ") + ". One paid edit per region, applied in order." : "Hard binary mask attached; output matches base image dimensions."}
         </p>
       )}
     </div>

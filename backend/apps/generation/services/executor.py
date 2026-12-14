@@ -261,6 +261,8 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
             bounded_event(expected, phase='execution', error_code='persistence_failed', persisted=False, event='generation_persistence_failure')
             raise
         bounded_event(failed, phase='execution', error_code=getattr(error, 'code', 'provider_failed'), persisted=True)
+        from .mask_regions import settle
+        settle(failed)
         publish_best_effort(failed)
         return {'kind': 'failed', 'item': failed}
     timestamp = now_ms()

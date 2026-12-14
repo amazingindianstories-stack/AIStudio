@@ -7,6 +7,7 @@ urlpatterns = [
     path('api/generate/image/follow-up', views.image_followup),
     path('api/generate/image/follow-up/quote', views.image_followup, {'quote': True}),
     path('api/generate/cancel', cancel),
+    path('api/generate/image/quote', views.image_quote),
     path('api/generate/image',views.generate,{'kind':'image'}),
     path('api/generate/video',views.generate,{'kind':'video'}),
     path('api/generate/video/finalize',views.finalize),
