@@ -55,7 +55,8 @@ class InteractionAdapterTests(SimpleTestCase):
         transport = ScriptedTransport(HttpResult(200, b'{"id":"abc","status":"completed"}'),
             HttpResult(200, b'{"status":"cancelled"}'), HttpResult(404, b'{}'))
         with patch('apps.generation.providers.omni.authentication', return_value=('https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global/interactions', {})):
-            self.assertEqual(provider.retrieve('abc', transport=transport)['id'], 'abc')
+            retrieved = provider.retrieve('abc', transport=transport)
+            self.assertEqual((retrieved['id'], retrieved['responseBytes']), ('abc', len(b'{"id":"abc","status":"completed"}')))
             provider.cancel('abc', transport=transport)
             provider.delete('abc', transport=transport)
         self.assertEqual([call[0][0] for call in transport.calls], ['GET', 'POST', 'DELETE'])
@@ -243,14 +244,15 @@ class ImageThreadTests(TransactionTestCase):
         self.assertEqual([method for method, _ in calls], ['POST'])
         self.assertEqual((current.status, current.cancellation_state), ('running', 'refused'))
 
-    def test_followup_chains_while_the_history_fits_and_otherwise_sends_the_parent_image(self):
+    def test_followup_chains_only_while_the_measured_history_with_every_echoed_input_fits(self):
         turn = provider.output_bytes('4K', {})
-        parent = SimpleNamespace(resolution='4K', submission_input={'interactionSession': True})
-        self.assertEqual(provider.followup_session(parent, '4K', {}), {'interactionSession': True, 'chainBytes': 2 * turn})
-        parent.submission_input['chainBytes'] = 4 * turn
-        self.assertEqual(provider.followup_session(parent, '4K', {}), {'interactionSession': True, 'threadSeed': True, 'chainBytes': 2 * turn})
-        best_of = SimpleNamespace(resolution='2K', submission_input={'interactionSession': False})
-        self.assertTrue(provider.followup_session(best_of, '2K', {})['threadSeed'])
+        session = {'interactionSession': True}
+        root = SimpleNamespace(submission_input=session, provider_usage={'interactionBytes': 126_000_000 + turn})
+        self.assertEqual(provider.followup_session(root, '4K', {}), {'interactionSession': True})
+        child = SimpleNamespace(submission_input=session, provider_usage={'interactionBytes': 126_000_000 + 2 * turn})
+        self.assertEqual(provider.followup_session(child, '4K', {}), {'interactionSession': True, 'threadSeed': True})
+        unmeasured = SimpleNamespace(submission_input=session, provider_usage=None)
+        self.assertEqual(provider.followup_session(unmeasured, '4K', {}), {'interactionSession': True, 'threadSeed': True})
 
 
 class ImageThreadMigrationTests(TransactionTestCase):
@@ -292,7 +294,8 @@ class ImageThreadHTTPTests(TransactionTestCase):
         root = Generation.objects.get(pk=first.json()['id'])
         self.assertEqual(root.image_thread_id, root.id)
         self.assertEqual(root.user_id, uuid.UUID(UID))
-        Generation.objects.filter(pk=root.id).update(status='succeeded', task_id='native-root', interaction_expires_at=now_ms() + provider.TTL_MS)
+        Generation.objects.filter(pk=root.id).update(status='succeeded', task_id='native-root', interaction_expires_at=now_ms() + provider.TTL_MS,
+                                                     provider_usage={'interactionBytes': 3_000_000})
         body = {'parentId': str(root.id), 'prompt': 'Make it blue'}
         quote = self.client.post('/api/generate/image/follow-up/quote', body, content_type='application/json')
         self.assertEqual(quote.status_code, 200, quote.content)

@@ -420,7 +420,8 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
             details = {'generatedText': result.get('text'), 'thoughtSummaries': result.get('thoughtSummaries'),
                        'additionalImages': [save(base64.b64decode(image['data'], validate=True), 'jpg' if image.get('mimeType') == 'image/jpeg' else 'png')
                                             for image in (result.get('images') or [])[:-1]],
-                       **{key: result.get(key) for key in ('groundingSources', 'groundingSupports', 'searchEntryPoint')}}
+                       **{key: result.get(key) for key in ('groundingSources', 'groundingSupports', 'searchEntryPoint')},
+                       'interactionBytes': result.get('responseBytes') if session else None}
             usage = {key: value for key, value in details.items() if value} or None
         if env.get('POST_CRISPEN') == '1' and not capability(model, 'generationControls', None):
             signal.check()

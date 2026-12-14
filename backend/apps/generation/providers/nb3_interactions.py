@@ -12,7 +12,7 @@ from . import gemini, omni
 
 TTL_MS = 7 * 24 * 60 * 60 * 1000
 RESPONSE_LIMIT = 256 * 1024 * 1024
-# A chained GET returns every turn inline. The margin covers text, thoughts, small references and JSON framing.
+# A chained GET returns every turn's inputs and outputs inline. The margin covers a new turn's text and thoughts.
 CHAIN_BUDGET = RESPONSE_LIMIT - 32 * 1024 * 1024
 LARGEST_8K_BYTES = 155 * 1000 * 1000
 
@@ -30,19 +30,16 @@ def output_bytes(resolution, options):
     return raw * 4 // 3
 
 
-def chain_bytes(item):
-    metadata = getattr(item, 'submission_input', None) or {}
-    return metadata.get('chainBytes') or output_bytes(item.resolution, metadata.get('generationOptions') or {})
-
-
 def followup_session(parent, resolution, options):
-    """Chain only while the whole history stays retrievable. Otherwise send the parent's image into a new session,
-    or into a single generateContent turn when even that session could not be retrieved."""
+    """Chain only while the parent's measured retrieval, which echoes every ancestor input and output, plus this
+    turn's output stays retrievable. Otherwise send the parent's image into a new session, or into a single
+    generateContent turn when even that session could not be retrieved."""
     turn = output_bytes(resolution, options)
-    if uses_session(parent) and chain_bytes(parent) + turn <= CHAIN_BUDGET:
-        return {'interactionSession': True, 'chainBytes': chain_bytes(parent) + turn}
+    measured = (getattr(parent, 'provider_usage', None) or {}).get('interactionBytes')
+    if uses_session(parent) and measured and measured + turn <= CHAIN_BUDGET:
+        return {'interactionSession': True}
     if 2 * turn <= CHAIN_BUDGET:
-        return {'interactionSession': True, 'threadSeed': True, 'chainBytes': 2 * turn}
+        return {'interactionSession': True, 'threadSeed': True}
     return {'interactionSession': False, 'threadSeed': True}
 
 
@@ -134,7 +131,10 @@ def request(method, task_id=None, *, body=None, action=None, env=None, signal=No
                               may_have_submitted=method == 'POST' and not action and response.status not in (400, 429, 503))
         error.terminal = method == 'GET' and response.status in (400, 404, 410)
         raise error
-    return response.json() if response.body else {}
+    result = response.json() if response.body else {}
+    if method == 'GET':
+        result['responseBytes'] = len(response.body)
+    return result
 
 
 def create(input, **kwargs):
@@ -185,7 +185,7 @@ def image_result(result):
         {'web': {'uri': entry.get('url'), 'title': entry.get('title')}} for entry in annotations]}})
     suggestions = next((step.get('result', {}).get('search_suggestions') for step in current
                         if step.get('type') == 'google_search_result' and isinstance(step.get('result'), dict)), None)
-    return {'base64': image['data'], 'mimeType': image.get('mime_type') or 'image/png',
+    return {'base64': image['data'], 'mimeType': image.get('mime_type') or 'image/png', 'responseBytes': result.get('responseBytes'),
             'groundingSources': sources,
             'searchEntryPoint': suggestions if isinstance(suggestions, str) and len(suggestions) <= SEARCH_ENTRY_POINT_CHARS else None,
             'thoughtSummaries': [step['summary']['text'] for step in current if step.get('type') == 'thought'

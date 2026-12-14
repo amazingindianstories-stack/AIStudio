@@ -456,6 +456,12 @@ class NB3SessionExecutionTests(TestCase):
         self.deps.gemini_generate.assert_not_called()
         self.assertEqual(self.stored(), png())
 
+    def test_completed_session_records_its_measured_retrieval_size(self):
+        self.session()
+        self.item.task_id = 'accepted'
+        self.deps.interaction_retrieve.return_value = {**self.deps.interaction_retrieve.return_value, 'responseBytes': 178_000_000}
+        self.assertEqual(self.execute()['provider_usage'], {'interactionBytes': 178_000_000})
+
     def test_resuming_accepted_interaction_never_submits_or_reassembles_references(self):
         self.session()
         self.item.task_id = 'already-accepted'
