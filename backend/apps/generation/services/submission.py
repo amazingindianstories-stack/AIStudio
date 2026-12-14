@@ -275,7 +275,7 @@ def image_upscale_cost(model):
 
 
 def quote_upscale(actor, body, *, origin):
-    """Validate a Magnific upscale as ``submit_upscale`` does and price it; nothing is stored or queued.
+    """Validate a direct image or Magnific upscale as ``submit_upscale`` does and price it; nothing is stored or queued.
 
     A video source is probed, since its length and frame rate set the price; an image source's bytes are checked
     only at submission.
@@ -283,6 +283,14 @@ def quote_upscale(actor, body, *, origin):
     refuse_hidden_project(actor, body)
     try:
         data = resolve_submission_references(body, actor.id)
+        if capability(data.get('model'), 'upscaleResolutions', None) and 'video' not in data:
+            definition = model_definition(data['model'])
+            enqueue.refuse_unavailable(definition['name'], 'image')
+            target = direct_upscale_resolution(data)
+            validate_source(data['image'], origin)
+            cost = compute_cost({'model': definition['name'], 'resolution': target, 'hasReferenceImage': True}, read_pricing())
+            return {'kind': 'image', 'model': definition['name'], 'costCents': cost,
+                    'priceCents': user_price(definition['name'], cost)}
         if 'video' in data:
             validated = validate_video_upscale_request(data)
             enqueue.refuse_unavailable(validated['model'], 'upscale')
@@ -395,19 +403,27 @@ def submit_upscale(actor, body, *, origin, idempotency_key=None, created_by=None
         raise Refused(500, {'error': 'Failed to start upscale generation.'}) from None
 
 
+def direct_upscale_resolution(data):
+    """The same source/target validation for direct-upscale quotes and submissions."""
+    definition = model_definition(data.get('model'))
+    model = definition['name']
+    if not isinstance(data.get('image'), str) or not data['image'].strip():
+        raise InvalidUpscaleRequest('Image source is required.')
+    params = data.get('params') if isinstance(data.get('params'), dict) else {}
+    resolutions = capability(model, 'upscaleResolutions', [])
+    target = params.get('resolution') or resolutions[0]
+    if target not in resolutions:
+        raise InvalidUpscaleRequest(f'{model} upscale resolution must be one of {", ".join(resolutions)} (got {target!r}).')
+    return target
+
+
 def direct_image_upscale(actor, data, origin, *, submitted=None, key=None, created_by=None, admit=None, source_id=None):
     """Queue a synchronous direct UPSCALE job (e.g., Nano Banana 3) through the standard image executor."""
     definition = model_definition(data.get('model'))
     model = definition['name']
     enqueue.refuse_unavailable(model, 'image')
-    if not isinstance(data.get('image'), str) or not data['image'].strip():
-        raise InvalidUpscaleRequest('Image source is required.')
+    target = direct_upscale_resolution(data)
     validate_source(data['image'], origin)
-    params = data.get('params') if isinstance(data.get('params'), dict) else {}
-    resolutions = capability(model, 'upscaleResolutions', [])
-    target = params.get('resolution') or '2K'
-    if target not in resolutions:
-        raise InvalidUpscaleRequest(f'{model} upscale resolution must be one of {", ".join(resolutions)} (got {target!r}).')
     identifier, now = uuid.uuid4(), now_ms()
     try:
         source = with_queue_execution_deadline(

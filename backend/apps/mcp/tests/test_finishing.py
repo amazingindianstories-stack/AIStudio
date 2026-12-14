@@ -70,7 +70,7 @@ class UpscaleToolTests(StorageMixin, McpCase):
             self.assertEqual((hints.read_only_hint, hints.destructive_hint, hints.idempotent_hint, hints.open_world_hint),
                              (False, False, True, True))
             self.assertEqual(found['upscale_media'].input_schema['properties']['model']['enum'],
-                             ['magnific-creative', 'magnific-precision-v2', 'magnific-precision-v1', 'magnific-video-creative',
+                             ['nano-banana-3', 'magnific-creative', 'magnific-precision-v2', 'magnific-precision-v1', 'magnific-video-creative',
                               'magnific-video-creative-turbo', 'magnific-video-precision', 'magnific-video-topaz'])
             self.assertEqual(found['estimate_cost'].input_schema['properties']['tool']['enum'],
                              ['generate_image', 'generate_video', 'upscale_media', 'finalize_draft'])
@@ -82,7 +82,7 @@ class UpscaleToolTests(StorageMixin, McpCase):
                           estimate.structured_content['summary']), (20, True, 'Magnific Creative, 2x image upscale'))
         self.assertFalse(Generation.objects.filter(model__startswith='Magnific').exists())
         with override_settings(VEEVEE_MAGNIFIC_UPSCALE=False):
-            self.assertEqual(self.with_client(self.raw, 'legacy', tools)['upscale_media'].input_schema['properties']['model']['enum'], [])
+            self.assertEqual(self.with_client(self.raw, 'legacy', tools)['upscale_media'].input_schema['properties']['model']['enum'], ['nano-banana-3'])
             error = self.assert_tool_error(self.upscale({'sourceId': str(self.image.id)}), 'MODEL_UNAVAILABLE')
             self.assertEqual(error['next']['tool'], 'list_models')
 

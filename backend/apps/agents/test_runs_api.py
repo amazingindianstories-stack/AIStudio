@@ -680,6 +680,21 @@ class ComposerTests(RunsApiCase):
             'Upscale mode: upscale_media model magnific-creative (Magnific Creative) for an image, params {}, '
             'no source selected yet (ask for one, or use a library item the artist names)')])
 
+    def test_direct_upscale_context_reaches_the_agent_with_its_source_and_target(self):
+        identifier, url = self.generation()
+        sent = {'mode': 'upscale', 'model': 'Nano Banana 3',
+                'upscale': {'media': 'image', 'params': {'resolution': '8K'}, 'source': url}}
+        response = self.post(self.base, {'content': 'Upscale this', 'composer': sent})
+        self.assertEqual(response.status_code, 201, response.content)
+        context = response.json()['message']['composer']
+        self.assertEqual((context['model'], context['sourceId'], context['params']),
+                         ('nano-banana-3', identifier, {'resolution': '8K'}))
+        bodies = self.gemini([text('On it.')])
+        self.assertEqual(self.advance(AgentRun.objects.get()), 'completed')
+        self.assertEqual(bodies[0]['contents'][-1]['parts'][-1], self.note(
+            'Upscale mode: upscale_media model nano-banana-3 (Nano Banana 3) for an image, '
+            f'params {{"resolution": "8K"}}, sourceId {identifier}'))
+
     def test_refused_composers_store_nothing_and_keep_the_location(self):
         _, document_url = self.upload('text/plain', b'notes', name='notes.txt')
         _, image_url = self.upload('image/png', png_bytes(), name='fox.png', purpose='image-reference')

@@ -25,7 +25,8 @@ DEFAULT_UPSCALERS = {'image': 'magnific-creative', 'video': 'magnific-video-crea
 
 
 def upscalers(blocks=True):
-    return [model for model in catalog.offered(blocks) if model['kind'] == 'upscale']
+    return [model for model in catalog.offered(blocks) if model['kind'] == 'upscale' or
+            model.get('capabilities', {}).get('upscaleResolutions')]
 
 
 def media_of(model):
@@ -37,7 +38,7 @@ def upscale_schema():
     return obj({
         'sourceId': {**results.UUID, 'description': 'The finished image or video generation id to upscale, or your own image or '
                                                     'video reference id from upload_reference.'},
-        'model': {'enum': ids, 'description': 'An upscale model id from list_models; it must match the source (image or video '
+        'model': {'enum': ids, 'description': 'A model id advertising upscale in list_models (kind upscale or image inputs.upscale); it must match the source (image or video '
                                               'upscalers). Omitted means magnific-creative for images and '
                                               'magnific-video-creative for videos.'},
         'params': {'type': 'object', 'description': "The model's parameters (list_models inputs.params); omitted ones take "
@@ -75,7 +76,7 @@ def upscaler(arguments, media):
     wanted = arguments.get('model') or DEFAULT_UPSCALERS[media]
     model = next((model for model in offered if model['id'] == wanted), None)
     if model is None and not arguments.get('model'):
-        model = next((model for model in offered if media_of(model) == media), None)
+        model = next((model for model in offered if model['kind'] == 'upscale' and media_of(model) == media), None)
     if model is None:
         named = f"{arguments['model']} is" if arguments.get('model') else f'No {media} upscale model is'
         raise errors.ToolError(errors.MODEL_UNAVAILABLE, f'{named} switched on right now. Call list_models for the models you can use.',
@@ -89,7 +90,7 @@ def upscaler(arguments, media):
 def upscale_params(model, given):
     """The model's parameters with omitted ones defaulted; unknown or out-of-range ones are refused here, by name."""
     params = {**catalog.upscale_defaults(model), **given}
-    schema = obj(catalog.UPSCALE_PARAMS.get(model['name'], {}))
+    schema = obj(catalog.upscale_parameters(model))
     problem = next(iter(sorted(Draft202012Validator(schema).iter_errors(params), key=lambda error: list(error.absolute_path))), None)
     if problem is not None:
         where = '.'.join(['params', *(str(part) for part in problem.absolute_path)])
@@ -147,11 +148,11 @@ PREPARE.update(upscale_media=prepare_upscale, finalize_draft=prepare_finalize)
 @register(
     name='upscale_media', title='Upscale an image or video', scope='veevee.generate', read_only=False, idempotent=True,
     open_world=True,
-    description=('Upscale a finished image or video with a Magnific model. Same wait behaviour as the generate tools: by '
+    description=('Upscale a finished image or video with a model advertising upscale in list_models, including direct image upscale. Same wait behaviour as the generate tools: by '
                  'default waits up to 45 s, then returns the id and the exact call to keep waiting.\n'
                  'The source is a library generation id or your own upload id; the upscale is a new generation and the '
                  'source is kept. Image upscales are priced per image, video upscales per output frame (the quote prices '
-                 'your clip). Pick the model and params from list_models (kind upscale); omitted params take the web '
+                 'your clip). Pick the model and params from list_models (kind upscale inputs.params or image inputs.upscale.params); omitted params take the web '
                  "composer's defaults." + PAID_RESULT + URL_EXPIRY + ' ' + USER_DATA),
     input_schema=upscale_schema, output_schema=results.RESULT_SCHEMA)
 async def upscale_media(call):

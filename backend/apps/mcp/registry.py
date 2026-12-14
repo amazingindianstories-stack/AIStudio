@@ -99,7 +99,7 @@ AGENT_TOOLS = frozenset({
     'list_models', 'estimate_cost', 'get_generation', 'search_generations', 'list_folders', 'get_account', 'get_download_links',
     'view_media', 'read_document',
     'generate_image', 'generate_video', 'upscale_media', 'finalize_draft', 'cancel_generation',
-    'create_folder', 'rename_folder', 'move_folder', 'set_favorite', 'export_zip',
+    'create_folder', 'rename_folder', 'move_folder', 'set_favorite', 'set_flagged', 'get_project', 'export_zip',
 })
 # What only the Agents tab reaches: these spend Veevee's own Gemini calls on the user's files, which an MCP client can
 # read itself through get_download_links.

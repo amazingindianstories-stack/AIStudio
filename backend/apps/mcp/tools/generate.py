@@ -25,7 +25,7 @@ DEFAULT_MODELS = {'image': 'nano-banana-2-1', 'video': 'seedance-25'}
 SEED = {'type': 'integer', 'minimum': 0, 'maximum': 4294967295, 'description': 'Only for models whose inputs list seed.'}
 # MCP argument -> shared request field, for plain values.
 FIELDS = {'image': {'prompt': 'prompt', 'aspectRatio': 'aspectRatio', 'resolution': 'resolution', 'seed': 'seed',
-                    'task': 'imageTask', 'layers': 'imageLayers',
+                    'task': 'imageTask', 'layers': 'imageLayers', 'imageQuality': 'imageQuality',
                     'imageBackground': 'imageBackground', 'imageGenerationOptions': 'imageGenerationOptions'},
           'video': {'prompt': 'prompt', 'aspectRatio': 'aspectRatio', 'resolution': 'resolution', 'seed': 'seed',
                     'durationSeconds': 'duration', 'generateAudio': 'generateAudio', 'draft': 'draftMode',
@@ -92,6 +92,7 @@ def generation_options_schema(models):
 
 def image_schema():
     models = models_of('image', blocks=False)
+    limits = [m['capabilities']['layerDecomposition'] for m in models if m.get('capabilities', {}).get('layerDecomposition')]
     return obj({
         'model': model_enum('image', models),
         'prompt': {'type': 'string', 'minLength': 1, 'description': 'What to make.'},
@@ -103,29 +104,40 @@ def image_schema():
         'documentReferenceIds': upload_references(20, 'PDF or plain-text document'),
         'videoReferenceIds': upload_references(10, 'MP4, MOV or WebM video'),
         'referenceIds': references(max((m.get('capabilities', {}).get('maxReferenceImages', 0) for m in models), default=0), 'image'),
-        'task': {'enum': ['SVG_LAYERING'], 'description': 'Optional specialized task for models that support svgLayering.'},
-        'layers': {**obj({'maxImages': {'type': 'integer', 'minimum': 2, 'maximum': 100}}),
-                   'description': 'Optional raster layer decomposition for models that support layerDecomposition.'},
-        'baseImageId': {**UUID, 'description': 'Base image generation or upload id for hard mask editing (requires maskImageId).'},
+        'imageQuality': {'enum': union(models, 'qualities'), 'description': 'Per-model quality choices from list_models; defaults to high where supported.'},
+        'imageBackground': {'enum': union(models, 'backgrounds'), 'description': 'Per-model background choices from list_models; defaults to opaque where supported.'},
+        'task': {'enum': ['SVG_LAYERING'] if any(m.get('capabilities', {}).get('svgLayering') for m in models) else [],
+                 'description': 'SVG_LAYERING returns an editable SVG output. Only for models advertising svgLayering; cannot combine with mask or layers.'},
+        'layers': {**obj({'maxImages': {'type': 'integer', 'minimum': min((v['minImages'] for v in limits), default=2),
+                                      'maximum': max((v['maxImages'] for v in limits), default=100)},
+                         'textRecognition': {'type': 'boolean', 'description': 'Request rich-text OCR on supported text layers (Seedream).'}}),
+                   'description': 'Optional raster layer decomposition for models that support layerDecomposition. Per-model limits/defaults in list_models; cannot combine with mask or task.'},
+        'baseImageId': {**UUID, 'description': 'Base image generation or upload id for hard mask editing (requires maskImageId and a model advertising maskEditing). Output keeps base dimensions.'},
         'maskImageId': {**UUID, 'description': 'Binary PNG mask generation or upload id for hard mask editing (requires baseImageId).'},
         **LOCATION, **paid.PAID_CONTROLS}, ('prompt',))
 
 
 def video_schema():
     models = models_of('video', blocks=False)
+    durations = [value for m in models for value in m.get('capabilities', {}).get('durations', [])]
+    ranges = [m['capabilities']['durationRange'] for m in models if m.get('capabilities', {}).get('durationRange')]
     def most(key):
         return max((m.get('capabilities', {}).get(key, 0) for m in models), default=0)
     return obj({
         'model': model_enum('video', models),
         'prompt': {'type': 'string', 'minLength': 1, 'description': 'What to make. Required except for OmniHuman, which follows its audio.'},
-        'mode': {'enum': ['generate', 'edit', 'extend'], 'description': 'Seedance 2.5 only: edit or extend the clip in referenceVideoIds.'},
-        'durationSeconds': {'type': 'integer', 'minimum': 1, 'maximum': 300, 'description': 'Per-model lengths in list_models.'},
+        'mode': {'enum': ['generate', *(['edit', 'extend'] if any(m.get('capabilities', {}).get('editExtend') for m in models) else [])],
+                 'description': 'Models listing mode in list_models can edit or extend the clip in referenceVideoIds.'},
+        'durationSeconds': {'type': 'integer', 'minimum': min([*durations, *(v['min'] for v in ranges)], default=1),
+                            'maximum': max([*durations, *(v['max'] for v in ranges)], default=1),
+                            'description': 'Per-model lengths in list_models; input-driven models take their length from the input.'},
         'resolution': {'enum': union(models, 'resolutions'),
                        'description': 'Per-model values in list_models; omitted means the final quality (1080p where offered).'},
         'aspectRatio': {'enum': union(models, 'aspectRatios'), 'description': 'Per-model values in list_models.'},
         'generateAudio': {'type': 'boolean', 'description': 'Generate a soundtrack (models with audio; default on).'},
         'draft': {'type': 'boolean', 'description': 'Seedance 2.5 Draft: a cheap 480p preview you can later finalize.'},
-        'bitrateMode': {'enum': ['standard', 'high']},
+        'bitrateMode': {'enum': ['standard', 'high'] if any(m.get('capabilities', {}).get('bitrate') for m in models) else [],
+                        'description': 'Only for models listing bitrateMode in list_models; defaults to high.'},
         'referenceImageIds': references(most('maxReferenceImages'), 'image'),
         'referenceVideoIds': references(most('maxReferenceVideos'), 'video'),
         'referenceAudioIds': references(max(most('maxReferenceAudios'), 10), 'audio'),

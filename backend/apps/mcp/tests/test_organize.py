@@ -131,7 +131,10 @@ class OrganizeTests(StorageMixin, McpCase):
         self.assertEqual((refused['message'], refused['next']['tool']),
                          ('Parent folder does not exist. Call list_folders for the current folders.', 'list_folders'))
         long = self.call(self.raw, 'create_folder', {'name': 'x' * 101})
-        self.assertEqual(self.assert_tool_error(long, errors.INVALID_INPUT)['message'], 'Folder name cannot exceed 100 characters.')
+        self.assertIn('name:', self.assert_tool_error(long, errors.INVALID_INPUT)['message'])
+        unicode_long = self.call(self.raw, 'create_folder', {'name': '\U0001f3ac' * 51})
+        self.assertEqual(self.assert_tool_error(unicode_long, errors.INVALID_INPUT)['message'],
+                         'Folder name cannot exceed 100 characters.')
         self.assert_tool_error(self.call(self.raw, 'create_folder', {'name': 'Teal', 'color': 'teal'}), errors.INVALID_INPUT)
         # The web engine audits the folder; the MCP layer audits the call with the folder id.
         made = ActivityLog.objects.filter(action='create_folder', user_id=self.user.id).count()

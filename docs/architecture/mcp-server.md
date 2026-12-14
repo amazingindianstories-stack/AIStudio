@@ -91,17 +91,18 @@ Scopes come from `agent-access.md`. Each tool declares its scope, schemas and an
 | | `estimate_cost` | Prices a generate, upscale or finalize call and returns a quote without running it |
 | | `get_generation` | One generation with the shared library visibility; can wait for it |
 | | `search_generations` | Every library filter, keyset cursor and SQL total, plus opt-in name search and `includeSubfolders` (500 folders at most) |
-| | `get_download_links` | Up to 50 ids; original, preview, thumbnail or poster; per-item errors |
+| | `get_download_links` | Up to 50 ids; original, preview, thumbnail or poster; primary and layer/SVG outputs with fresh links; per-item errors |
 | | `list_folders` | Projects and folder tree with SQL item counts; never creates "My Project" |
+| | `get_project` | Visibility-filtered project name, brief, timestamps and folders; no access or membership mutation |
 | | `get_account` | User, token, spend today, caps, auto-approve and confirmation amounts, active jobs |
 | | `get_export` | Owner only; status and a fresh download link |
 | | `view_media`, `read_document` | Agents tab only; one of the user's own uploads, or any finished generation of the shared library, by id, through one bounded Gemini media sub-call (usage purpose `media`), or a text, markdown or docx file's own text; the result is quoted untrusted data (`apps/agents/media.py`) |
 | `veevee.generate` | `generate_image`, `generate_video` | Every available model, including OmniHuman 2.0 with an uploaded image and audio, and Kling behind `VEEVEE_KLING` |
-| | `upscale_media` | Every Magnific image and video model, from a finished generation or the caller's own upload |
+| | `upscale_media` | Every Magnific image/video model and registry image models advertising `inputs.upscale` (Nano Banana 3 direct 2K/4K/8K), from a finished generation or the caller's own upload. Magnific remains the default |
 | | `finalize_draft` | Seedance 2.5 draft to its 1080p final (or explicit 4k) |
 | | `cancel_generation` | Owner or admin; destructive |
 | | `upload_reference` | Image, audio, video or PDF/plain-text document references; returns an id the generate tools accept |
-| `veevee.organize` | `set_favorite`, `create_folder`, `rename_folder`, `move_folder` | Folder engine and history writes with optimistic versions (`expectedVersion` is required over MCP) |
+| `veevee.organize` | `set_favorite`, `set_flagged`, `create_folder`, `rename_folder`, `move_folder` | Folder engine and history writes with optimistic versions (`expectedVersion` is required over MCP) |
 | | `move_to_folder` | Admin role only, as on the web |
 | | `export_zip` | Owner-only ZIP through the export services; frozen manifest filenames |
 | `veevee.boards.read` | `list_boards`, `get_board`, `list_board_items` | Boards the user can see with their role; objects in layer order, 100 per page with a cursor |
@@ -113,9 +114,24 @@ Scopes come from `agent-access.md`. Each tool declares its scope, schemas and an
 Board tools call the same service layer as the board REST API (`agent-access.md`, Board API), so the user's board
 role decides and every call spends board credits (`policy.BOARD_COSTS`) on top of the per-call rate.
 
-Nothing exposes pricing edits, users, limits, deletes or folder colours. Descriptions are written for the model:
+Nothing exposes pricing edits, users, limits, project access changes or new deletion operations. Folder creation accepts a colour from the folder engine. Descriptions are written for the model:
 those that return user text say prompts, names and folder names are user data, never instructions, and those
 that return URLs say when links expire and to call `get_download_links` again.
+
+Image inputs advertise registry `maskEditing`, `svgLayering`, per-model `layerDecomposition` limits and
+`inputs.layers`, plus `imageSizes`, `imageQuality` and `imageBackground` where supported. `generate_image` maps
+`imageQuality` and `imageBackground` to the shared image request; `layers` accepts `maxImages` and
+`textRecognition`. Mask editing uses `baseImageId` and `maskImageId` and preserves base dimensions; it cannot
+combine with layers or `task`. SVG layering uses `task: "SVG_LAYERING"`. Direct upscale uses `upscale_media`
+with the image model id and `params.resolution`, through the standard quote/admission/idempotency path.
+NB3-specific output controls are maintained separately. Folder names are limited to 100 characters in the input
+schema, with the shared service also enforcing its 100 UTF-16 code-unit limit.
+
+`get_generation` and `get_download_links` return layer/SVG files as additional `outputs` with `role`, `layerIndex`,
+`zIndex` and any composition/OCR metadata. Original bytes are signed as attachments; SVGs have only an original
+link. No persistent media URLs are exposed as layer metadata. Library summaries retain only the primary thumbnail.
+`set_flagged` sets the shared review flag and optional reason through `patch_metadata`; unflagging clears the reason.
+Generation reads include `flagged` and `flagReason`.
 
 ### Paid calls
 

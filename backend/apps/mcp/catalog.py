@@ -27,7 +27,6 @@ PROVIDERS = {'seedream': 'BytePlus Seedream', 'gemini': 'Google Gemini', 'kling'
 OUTPUT_TYPES = {'image': ['image/png', 'image/jpeg', 'image/webp'], 'video': ['video/mp4', 'video/quicktime']}
 TYPICAL_WINDOW_MS = 7 * 86400 * 1000
 TYPICAL_TTL_SECONDS = 600
-SCALES = ['2x', '4x', '8x', '16x']
 
 
 def integer(minimum, maximum):
@@ -41,10 +40,10 @@ def number(minimum, maximum):
 DETAIL = integer(0, 100)
 # Magnific parameters per upscale model, as apps/generation/services/upscale_validation.py accepts them.
 UPSCALE_PARAMS = {
-    'Magnific Creative': {'scaleFactor': {'enum': SCALES}, 'optimizedFor': {'enum': PRESETS}, 'engine': {'enum': ENGINES},
+    'Magnific Creative': {'scaleFactor': {'type': 'string'}, 'optimizedFor': {'enum': PRESETS}, 'engine': {'enum': ENGINES},
                           'creativity': number(-10, 10), 'hdr': number(-10, 10), 'resemblance': number(-10, 10),
                           'fractality': number(-10, 10), 'prompt': {'type': 'string', 'maxLength': 2000}},
-    'Magnific Precision V2': {'scaleFactor': {'enum': SCALES}, 'flavor': {'enum': ['photo', 'sublime', 'photo_denoiser']},
+    'Magnific Precision V2': {'scaleFactor': {'type': 'string'}, 'flavor': {'enum': ['photo', 'sublime', 'photo_denoiser']},
                               'sharpen': number(0, 100), 'smartGrain': number(0, 100), 'ultraDetail': number(0, 100)},
     'Magnific Precision V1': {'sharpen': number(0, 100), 'smartGrain': number(0, 100), 'ultraDetail': number(0, 100)},
 }
@@ -64,9 +63,21 @@ VIDEO_UPSCALE_DEFAULTS = {'resolution': '2k', 'creativity': 0, 'sharpen': 0, 'sm
 
 def upscale_defaults(model):
     """The parameters an upscale_media call uses for each one it omits."""
+    if model.get('capabilities', {}).get('upscaleResolutions'):
+        return {'resolution': model['capabilities']['upscaleResolutions'][0]}
     fields = UPSCALE_PARAMS.get(model['name'], {})
     chosen = VIDEO_UPSCALE_DEFAULTS if model.get('capabilities', {}).get('upscaleMedia') == 'video' else IMAGE_UPSCALE_DEFAULTS
     return {name: value for name, value in chosen.items() if name in fields}
+
+
+def upscale_parameters(model):
+    capabilities = model.get('capabilities', {})
+    if capabilities.get('upscaleResolutions'):
+        return {'resolution': {'enum': capabilities['upscaleResolutions']}}
+    fields = dict(UPSCALE_PARAMS.get(model['name'], {}))
+    if 'scaleFactor' in fields:
+        fields['scaleFactor'] = {'enum': capabilities['scaleFactors']}
+    return fields
 
 _typical_lock = threading.Lock()
 _typical = {'values': {}, 'expires': 0.0}
@@ -99,7 +110,12 @@ def defaults(model):
     capabilities = model.get('capabilities', {})
     ratios, resolutions = capabilities.get('aspectRatios') or [], capabilities.get('resolutions') or []
     if model['kind'] == 'image':
-        return {'aspectRatio': pick(ratios, '1:1'), 'resolution': pick(resolutions, '2K' if model['provider'] == 'seedream' else '1K')}
+        found = {'aspectRatio': pick(ratios, '1:1'), 'resolution': pick(resolutions, '2K' if model['provider'] == 'seedream' else '1K')}
+        if capabilities.get('qualities'):
+            found['imageQuality'] = pick(capabilities['qualities'], 'high')
+        if capabilities.get('backgrounds'):
+            found['imageBackground'] = pick(capabilities['backgrounds'], 'opaque')
+        return found
     found = {'aspectRatio': pick(ratios, '16:9'),
              # Final quality by default (the web's Final/High); an explicit choice always wins.
              'resolution': pick(resolutions, '1080p') if '1080p' in resolutions else (resolutions[-1] if resolutions else None),
@@ -118,7 +134,7 @@ def defaults(model):
 def inputs(model):
     capabilities = model.get('capabilities', {})
     if model['kind'] == 'upscale':
-        return {'media': capabilities.get('upscaleMedia', 'image'), 'params': UPSCALE_PARAMS.get(model['name'], {}),
+        return {'media': capabilities.get('upscaleMedia', 'image'), 'params': upscale_parameters(model),
                 'defaults': upscale_defaults(model)}
     chosen = defaults(model)
     found = {'aspectRatio': {'enum': capabilities.get('aspectRatios') or [], 'default': chosen['aspectRatio']},
@@ -130,6 +146,24 @@ def inputs(model):
     if capabilities.get('multimodalImageInputs'):
         found['maxReferenceVideos'] = 10
         found['documentReferences'] = ['application/pdf', 'text/plain']
+    if model['kind'] == 'image':
+        for key in ('maskEditing', 'svgLayering', 'layerDecomposition', 'imageSizes', 'experimentalAbovePixels',
+                    'referenceResolutions'):
+            if key in capabilities:
+                found[key] = capabilities[key]
+        for name, key in (('imageQuality', 'qualities'), ('imageBackground', 'backgrounds')):
+            if capabilities.get(key):
+                found[name] = {'enum': capabilities[key], 'default': chosen[name]}
+        if capabilities.get('svgLayering'):
+            found['task'] = {'enum': ['SVG_LAYERING']}
+        if capabilities.get('layerDecomposition'):
+            limits = capabilities['layerDecomposition']
+            found['layers'] = {'maxImages': {**integer(limits['minImages'], limits['maxImages']),
+                                            'default': limits['defaultImages']},
+                               'textRecognition': {'type': 'boolean', 'default': False}}
+        if capabilities.get('upscaleResolutions'):
+            found['upscale'] = {'tool': 'upscale_media', 'params': upscale_parameters(model),
+                                'defaults': upscale_defaults(model)}
     if model['kind'] == 'video':
         bounds = capabilities.get('durationRange')
         found['durationSeconds'] = {'enum': capabilities.get('durations') or [], 'default': chosen['durationSeconds'],
@@ -251,7 +285,8 @@ def catalogue():
             'typicalSeconds': typical.get(model['id']), 'cancel': cancel_rule(model),
             'output': {'mimeTypes': OUTPUT_TYPES['video' if model['kind'] == 'upscale' and
                                                  model['capabilities'].get('upscaleMedia') == 'video' else
-                                                 'image' if model['kind'] == 'upscale' else model['kind']]}})
+                                                 'image' if model['kind'] == 'upscale' else model['kind']] +
+                         (['image/svg+xml'] if model.get('capabilities', {}).get('svgLayering') else [])}})
     return {'models': models}
 
 

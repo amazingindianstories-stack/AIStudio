@@ -135,6 +135,33 @@ async def set_favorite(call):
     return ToolResult(found, f'{name} is now {state}.' if found['changed'] else f'{name} was already {state}.')
 
 
+def flag(identifier, value, reason, user):
+    with transaction.atomic():
+        row = visibility.visible(user, Generation.objects.select_for_update().filter(pk=identifier)).first()
+        if row is None:
+            raise errors.ToolError(errors.NOT_FOUND, f'No generation {identifier} is visible to you.')
+        reason = reason if value else None
+        changed = row.flagged != value or row.flag_reason != reason
+        if changed:
+            patch_metadata({'id': identifier, 'flagged': value, 'flagReason': reason})
+    return {'generation': results.generations([reads.get_generation(identifier, user=user)], detail='summary')[0],
+            'changed': changed}
+
+
+@register(
+    name='set_flagged', title='Flag a generation', scope='veevee.organize', read_only=False,
+    description=('Flag or unflag a generation for review, with an optional reason. Flags are shared in the studio library. '
+                 'Unflagging clears the reason; repeating the same flag and reason changes nothing. ' + USER_DATA),
+    input_schema=obj({'id': results.UUID, 'flagged': BOOLEAN,
+                      'reason': {'type': 'string', 'maxLength': 2000}}, ('id', 'flagged')),
+    output_schema=results.obj({'generation': results.GENERATION_SCHEMA, 'changed': BOOLEAN}))
+async def set_flagged(call):
+    identifier = call.arguments['id'].lower()
+    found = await db(flag, identifier, call.arguments['flagged'], call.arguments.get('reason'), call.principal.user)
+    call.record['generationId'] = identifier
+    return ToolResult(found, 'Generation flag updated.' if found['changed'] else 'Generation flag unchanged.')
+
+
 def create(call):
     arguments = call.arguments
     kind, identifier = place(arguments.get('in', GLOBAL))
@@ -150,7 +177,7 @@ def create(call):
                  'in is "global" (the default), {projectId} for a top-level folder in a project, or {folderId} for a '
                  'subfolder. Names are unique among siblings (ignoring case) and at most 100 characters. Retrying with '
                  'the same idempotencyKey returns the same folder. ' + USER_DATA),
-    input_schema=obj({'name': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'The folder name.'},
+    input_schema=obj({'name': {'type': 'string', 'minLength': 1, 'maxLength': 100, 'description': 'The folder name, at most 100 UTF-16 code units.'},
                       'in': {**destination_schema('top level'), 'default': GLOBAL},
                       'color': {'enum': COLORS, 'description': 'Optional folder colour.'},
                       'idempotencyKey': IDEMPOTENCY_KEY}, ('name',)),
@@ -176,7 +203,7 @@ def rename(call):
                  'The names and download filenames of items already in the folder do not change. If the folder changed '
                  'since you read it the call is refused with VERSION_CONFLICT. ' + USER_DATA),
     input_schema=obj({'folderId': {**results.UUID, 'description': 'A folder id from list_folders.'},
-                      'name': {'type': 'string', 'minLength': 1, 'maxLength': 200, 'description': 'The new name.'},
+                      'name': {'type': 'string', 'minLength': 1, 'maxLength': 100, 'description': 'The new name, at most 100 UTF-16 code units.'},
                       'expectedVersion': EXPECTED_VERSION, 'idempotencyKey': IDEMPOTENCY_KEY},
                      ('folderId', 'name', 'expectedVersion')),
     output_schema=FOLDER_RESULT)
