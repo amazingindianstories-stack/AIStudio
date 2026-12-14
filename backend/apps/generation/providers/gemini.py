@@ -2,7 +2,7 @@
 import json
 import os
 import re
-from apps.generation.model_registry import model_definition
+from apps.generation.model_registry import model_definition, capability
 from apps.generation import provider_errors
 from apps.generation.services.deadline import Cancellation, QUEUE_EXECUTION_DEADLINE_MS
 from apps.integrations import google_genai
@@ -128,6 +128,11 @@ def build_payload(input, env=None):
     from .gemini_options import apply_options
     options = input.get('options') or {}
     apply_options(config, options)
+    # Nano Banana 3 defaults to lossless PNG; only an explicit 'auto' leaves the format to the provider.
+    # Upscale and SVG layering keep their own provider-defined outputs.
+    if ('format' in (capability(model['name'], 'generationControls', None) or {}) and 'format' not in options
+            and task not in ('UPSCALE', 'SVG_LAYERING')):
+        image_config.setdefault('imageOutputOptions', {'mimeType': 'image/png'})
     parts = [*(input.get('mediaParts') or []),
              *build_parts(input['assembled'], model['name'], mask_edit=mask_edit, task=task, layers=layers)]
     body = {'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': config}
