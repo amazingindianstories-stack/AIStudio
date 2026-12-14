@@ -8,7 +8,7 @@ from django.conf import settings
 from django.db import connection
 
 from apps.authentication.models import User
-from apps.generation.cost_basis import FREE, UNCONFIRMED
+from apps.generation.cost_basis import ALL as COST_BASES, FREE, UNCONFIRMED
 from apps.generation.model_registry import model_definition
 from apps.generation.provider_cost import reconciles_from_tokens
 from apps.generation.models import Generation as GenerationRow
@@ -21,12 +21,12 @@ from .shapes import dollars, iso
 STATUSES = ('queued', 'running', 'succeeded', 'failed', 'cancelled')
 TERMINAL = ('succeeded', 'failed', 'cancelled')
 OUTCOMES = {'succeeded': 'completed', 'failed': 'failed', 'cancelled': 'cancelled'}
-COST_BASES = ('estimated', 'reconciled', 'cancelled_billing_unconfirmed', 'cancelled_before_submission')
 REFERENCE_ROLES = (('referenceImages', 'image'), ('referenceVideos', 'video'), ('referenceAudios', 'audio'),
                    ('firstFrameUrl', 'firstFrame'), ('lastFrameUrl', 'lastFrame'))
 PARAMS = (('aspectRatio', 'aspectRatio'), ('resolution', 'resolution'), ('duration', 'durationSeconds'), ('seed', 'seed'),
           ('generateAudio', 'generateAudio'), ('draftMode', 'draft'), ('bitrateMode', 'bitrateMode'), ('videoTaskMode', 'mode'),
-          ('upscaleParams', 'upscale'))
+          ('upscaleParams', 'upscale'), ('imageQuality', 'imageQuality'), ('imageBackground', 'imageBackground'),
+          ('imageLayers', 'layers'))
 QUEUE_REASONS = (('heldForProvider', 'lane_full'), ('heldForConcurrency', 'user_limit'), ('heldForBudget', 'budget'),
                  ('heldForAuthentication', 'needs_review'))
 FULL_VARIANTS = ('original', 'preview', 'thumbnail', 'poster')
@@ -54,9 +54,12 @@ NEXT_SCHEMA = obj({'tool': STRING, 'arguments': {'type': 'object'}, 'afterSecond
                   ('tool', 'arguments', 'why'))
 URLS_SCHEMA = obj({variant: nullable(STRING) for variant in FULL_VARIANTS}, ())
 OUTPUT_SCHEMA = obj({
-    'role': {'enum': ['primary']}, 'filename': STRING, 'mimeType': STRING,
+    'role': {'enum': ['primary', 'layer', 'svg']}, 'filename': STRING, 'mimeType': STRING,
     'durationSeconds': nullable(INTEGER), 'width': nullable(INTEGER), 'height': nullable(INTEGER), 'bytes': nullable(INTEGER),
-    'urls': URLS_SCHEMA, 'urlsExpireAt': nullable(STRING), 'resourceUri': STRING})
+    'urls': URLS_SCHEMA, 'urlsExpireAt': nullable(STRING), 'resourceUri': STRING,
+    'layerIndex': INTEGER, 'zIndex': nullable(INTEGER), 'label': STRING,
+    'boundingBox': {}, 'textRecognition': {}},
+    ('role', 'filename', 'mimeType', 'durationSeconds', 'width', 'height', 'bytes', 'urls', 'urlsExpireAt', 'resourceUri'))
 GENERATION_SCHEMA = obj({
     'id': STRING, 'name': nullable(STRING), 'kind': STRING, 'model': STRING, 'modelName': STRING,
     'status': {'enum': list(STATUSES)},
@@ -70,6 +73,7 @@ GENERATION_SCHEMA = obj({
     'location': obj({'projectId': nullable(STRING), 'projectName': nullable(STRING),
                      'folderId': nullable(STRING), 'folderPath': nullable(STRING)}),
     'favorite': BOOLEAN,
+    'flagged': BOOLEAN, 'flagReason': nullable(STRING),
     'createdBy': nullable(obj({'id': STRING, 'name': STRING})),
     'createdAt': STRING, 'completedAt': nullable(STRING),
     'cost': obj({'cents': INTEGER, 'display': STRING, 'basis': {'enum': list(COST_BASES)},
@@ -127,7 +131,7 @@ def context(items, *, detail):
         'finals': {}, 'urls': {}, 'queue': {},
         # The source generation an upscale recorded at submission (older upscales recorded none).
         'sources': {str(pk): source for pk, source in GenerationRow.objects.filter(
-            pk__in=[item['id'] for item in items if item['model'].startswith('Magnific ')]).values_list(
+            pk__in=ids).values_list(
             'id', 'submission_input__sourceGenerationId') if isinstance(source, str)},
     }
     for source, final in GenerationRow.objects.filter(source_generation_id__in=ids).order_by('created_at', 'id').values_list(
@@ -186,6 +190,42 @@ def output_of(item, resolved, *, variants):
             'resourceUri': resource_uri(item['id'], 'original')}
 
 
+def outputs_of(item, resolved, *, variants, until=None):
+    """Primary master and separately signed immutable layer/SVG files; never expose stored bearer URLs."""
+    outputs = [output_of(item, resolved, variants=variants)]
+    if variants == SUMMARY_VARIANTS:
+        return outputs
+    layers = item.get('layers')
+    if not isinstance(layers, list):
+        return outputs
+    stem = (item.get('filename') or item['id']).rsplit('.', 1)[0]
+    pieces = []
+    for index, layer in enumerate(layers):
+        if not isinstance(layer, dict) or not isinstance(layer.get('url'), str):
+            continue
+        svg = layer.get('mimeType') == 'image/svg+xml' or layer['url'].split('?', 1)[0].endswith('.svg')
+        filename = f'{stem}_editable_svg.svg' if svg else f'{stem}_layer_{index + 1}.png'
+        pieces.append((index, layer, svg, {**item, 'url': layer['url'], 'filename': filename}))
+    signed = {}
+    for svg in (False, True):
+        group = [piece for piece in pieces if piece[2] == svg]
+        if group:
+            found = links.resolve_many([piece[3] for piece in group], ('original',) if svg else variants,
+                                       measure='original' in variants, until=until)
+            signed.update(zip((piece[0] for piece in group), found))
+    for index, layer, svg, piece in pieces:
+        if signed[index] is None:
+            continue
+        output = output_of(piece, signed[index], variants=('original',) if svg else variants)
+        output.update(role='svg' if svg else 'layer', layerIndex=index, zIndex=layer.get('zIndex'),
+                      resourceUri=resource_uri(item['id']))
+        for key in ('label', 'boundingBox', 'textRecognition'):
+            if layer.get(key) is not None:
+                output[key] = layer[key]
+        outputs.append(output)
+    return outputs
+
+
 def cost_of(item, via):
     """The user price and how sure it is, plus ``bookedCents``: what the job counts against the agent caps now
     (``get_account``'s rule)."""
@@ -202,7 +242,7 @@ def cost_of(item, via):
     return cost
 
 
-def generation_of(item, found, resolved, *, detail):
+def generation_of(item, found, resolved, *, detail, until=None):
     definition = model_definition(item['model']) or {}
     filename = item.get('filename')
     status = item['status'] if item['status'] in STATUSES else 'queued' if item['status'] == 'pending' else 'running'
@@ -225,17 +265,18 @@ def generation_of(item, found, resolved, *, detail):
         'location': {'projectId': item.get('projectId'), 'projectName': found['projects'].get(item.get('projectId')),
                      'folderId': item.get('folderId'), 'folderPath': found['folders'].get(item.get('folderId'))},
         'favorite': bool(item['isFavorite']),
+        'flagged': bool(item.get('flagged')), 'flagReason': item.get('flagReason'),
         'createdBy': ({'id': item['userId'], 'name': found['users'][item['userId']]}
                       if item.get('userId') in found['users'] else None),
         'createdAt': iso(item['createdAt']), 'completedAt': iso(item.get('completedAt')),
         'cost': cost_of(item, found['via'].get(item['id'])),
         'canCancel': bool(item['canCancel']),
         'error': error_of(item),
-        'outputs': ([output_of(item, resolved, variants=FULL_VARIANTS if detail == 'full' else SUMMARY_VARIANTS)]
+        'outputs': (outputs_of(item, resolved, variants=FULL_VARIANTS if detail == 'full' else SUMMARY_VARIANTS, until=until)
                     if status == 'succeeded' and item.get('url') else []),
         'related': {'draftId': source, 'finalIds': found['finals'].get(item['id'], []),
                     'upscaleSourceId': upscaled or next((ref['generationId'] for ref in references if ref['generationId']), None)
-                    if item['model'].startswith('Magnific ') else None},
+                    if upscaled or item['model'].startswith('Magnific ') else None},
         'resourceUri': resource_uri(item['id']),
         'createdVia': found['via'].get(item['id']) if found['via'].get(item['id']) in AGENT_ORIGINS else 'web',
     }
@@ -254,7 +295,7 @@ def generations(items, *, detail='full', until=None):
     resolved = dict(zip([item['id'] for item in ready],
                         links.resolve_many(ready, FULL_VARIANTS if detail == 'full' else SUMMARY_VARIANTS, measure=detail == 'full',
                                            until=until)))
-    return [generation_of(item, found, resolved.get(item['id']), detail=detail) for item in items]
+    return [generation_of(item, found, resolved.get(item['id']), detail=detail, until=until) for item in items]
 
 
 def waiting_next(generation, wait_seconds):

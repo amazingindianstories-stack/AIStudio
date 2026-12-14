@@ -150,7 +150,7 @@ def download_links(ids, variants, user):
         elif resolved.get(identifier) is None:
             entries.append({'id': identifier, 'error': item_error('NO_OUTPUT', 'This generation has no stored file you can download.')})
         else:
-            entries.append({'id': identifier, 'outputs': [results.output_of(item, resolved[identifier], variants=variants)]})
+            entries.append({'id': identifier, 'outputs': results.outputs_of(item, resolved[identifier], variants=variants)})
     return {'items': entries}
 
 

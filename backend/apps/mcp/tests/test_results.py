@@ -19,6 +19,7 @@ from django.db import connection
 from django.test import SimpleTestCase, override_settings
 from PIL import Image
 
+from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.library.models import Folder
 from apps.mcp import hold, results
@@ -242,6 +243,17 @@ class ResultTests(StorageMixin, McpCase):
         body = self.get(cancelled.id).structured_content
         self.assertEqual((body['outcome'], body['generation']['error'], body['generation']['cost']['basis']),
                          ('cancelled', None, 'cancelled_before_submission'))
+
+    def test_every_recorded_cost_basis_reads_through_the_declared_schema(self):
+        # A failed paid job (for example a direct upscale the provider answered with a 500) records billing_unconfirmed;
+        # every basis the generation pipeline records must be readable by a client that validates the output schema.
+        for basis in cost_basis.ALL:
+            row = self.row(status='failed', cost_basis=basis, completed_at=None, error='provider 500')
+            for era in ERAS:
+                with self.subTest(basis=basis, era=era):
+                    result = self.get(row.id, era)
+                    self.assert_structured(result, results.RESULT_SCHEMA)
+                    self.assertEqual(result.structured_content['generation']['cost']['basis'], basis)
 
     def test_running_names_the_call_that_keeps_waiting(self):
         running = self.row(status='running', progress_percent=40, progress_message='Rendering', completed_at=None, url=None)

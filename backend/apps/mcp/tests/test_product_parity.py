@@ -1,0 +1,204 @@
+"""Product capabilities through the authenticated MCP protocol, with local synthetic media only."""
+import uuid
+from unittest.mock import patch
+
+from django.test import SimpleTestCase, override_settings
+
+from apps.generation.models import Generation
+from apps.generation.model_registry import model_definition
+from apps.mcp import catalog, results
+from apps.mcp.registry import REGISTRY
+from apps.mcp_auth.principal import authenticate_bearer
+from apps.projects.models import Project
+from .support import ERAS, McpCase
+from .test_paid_tools import mid_minute
+from .test_results import StorageMixin, granted_key, png_bytes
+
+
+@override_settings(VEEVEE_OPENAI_IMAGE=True)
+class ProductParityTests(StorageMixin, McpCase):
+    def setUp(self):
+        super().setUp()
+        self.use_storage()
+        self.raw = self.token(scopes=('veevee.read', 'veevee.generate', 'veevee.organize'), auto_approve=100)
+        clock = patch('apps.mcp_auth.controls.now_ms', return_value=mid_minute())
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.source = Generation.objects.create(
+            id=uuid.uuid4(), kind='image', status='succeeded', model='Nano Banana 3', prompt='synthetic source',
+            url=self.store('generations/source.png', png_bytes(), 'image/png'),
+            user_id=self.user.id, created_at=1, updated_at=1)
+
+    def start(self, tool, arguments, era='legacy'):
+        arguments = {'wait': False, **arguments}
+        estimate = self.call(self.raw, 'estimate_cost', {'tool': tool, 'arguments': arguments}, era)
+        self.assertFalse(estimate.is_error, estimate.content)
+        result = self.call(self.raw, tool, {**arguments, 'quoteToken': estimate.structured_content['token'],
+                                           'confirmedByUser': True}, era)
+        self.assert_structured(result, results.RESULT_SCHEMA)
+        return result, Generation.objects.get(pk=result.structured_content['generation']['id'])
+
+    def test_direct_upscale_quotes_submits_and_replays_with_agent_admission(self):
+        for era in ERAS:
+            with self.subTest(era=era):
+                arguments = {'model': 'nano-banana-3', 'sourceId': str(self.source.id),
+                             'params': {'resolution': '8K'}, 'idempotencyKey': f'direct-upscale-{era}'}
+                result, row = self.start('upscale_media', arguments, era)
+                self.assertEqual((row.kind, row.model, row.resolution, row.created_via),
+                                 ('image', 'Nano Banana 3', '8K', 'mcp'))
+                self.assertEqual(row.submission_input['task'], 'UPSCALE')
+                self.assertEqual(row.submission_input['sourceGenerationId'], str(self.source.id))
+                self.assertEqual(row.mcp_token_id, authenticate_bearer(self.raw).token_id)
+                self.assertEqual(result.structured_content['generation']['related']['upscaleSourceId'], str(self.source.id))
+                again, replay = self.start('upscale_media', arguments, era)
+                self.assertEqual(row.id, replay.id)
+                self.assertEqual(again.structured_content['generation']['cost']['bookedCents'], row.price_cents)
+                row.status = 'succeeded'
+                row.save(update_fields=['status'])
+        poor = self.token(cap=1)
+        refused = self.call(poor, 'upscale_media', {'model': 'nano-banana-3', 'sourceId': str(self.source.id),
+                                                 'params': {'resolution': '2K'}, 'wait': False})
+        self.assert_tool_error(refused, 'BUDGET_EXCEEDED')
+
+    def test_image_controls_round_trip_through_quote_submission_and_reads(self):
+        for era in ERAS:
+            for model, controls in (
+                ('gpt-image-2-5-sunburst', {'imageQuality': 'low', 'imageBackground': 'transparent'}),
+                ('seedream-5-5', {'imageBackground': 'transparent'}),
+                ('seedream-5-5', {'layers': {'maxImages': 3, 'textRecognition': True}}),
+                ('nano-banana-3', {'layers': {'maxImages': 4, 'textRecognition': False}}),
+                ('nano-banana-3', {'task': 'SVG_LAYERING'}),
+                ('nano-banana-3', {'baseImageId': str(self.source.id), 'maskImageId': str(self.source.id)}),
+            ):
+                with self.subTest(era=era, model=model, controls=controls):
+                    arguments = {'model': model, 'prompt': 'synthetic image', **controls}
+                    if 'layers' in controls:
+                        arguments['referenceIds'] = [str(self.source.id)]
+                    _, row = self.start('generate_image', arguments, era)
+                    read = self.call(self.raw, 'get_generation', {'id': str(row.id), 'wait': False}, era)
+                    self.assert_structured(read, results.RESULT_SCHEMA)
+                    params = read.structured_content['generation']['params']
+                    for key in ('imageQuality', 'imageBackground', 'layers'):
+                        if key in controls:
+                            self.assertEqual(params[key], controls[key])
+                    if 'task' in controls:
+                        self.assertEqual(row.submission_input['task'], controls['task'])
+                    if 'baseImageId' in controls:
+                        self.assertEqual(set(row.submission_input['maskEdit']), {'baseImage', 'mask'})
+                    row.status = 'succeeded'
+                    row.save(update_fields=['status'])
+
+    def test_direct_upscale_rejects_unsupported_targets_without_creating_jobs(self):
+        before = Generation.objects.count()
+        for params in ({'resolution': '3K'}, {'resolution': '2K', 'scaleFactor': '4x'}):
+            response = self.call(self.raw, 'estimate_cost', {'tool': 'upscale_media', 'arguments': {
+                'model': 'nano-banana-3', 'sourceId': str(self.source.id), 'params': params}})
+            self.assert_tool_error(response, 'INVALID_INPUT')
+        self.assertEqual(Generation.objects.count(), before)
+
+    def test_catalogue_exposes_registry_capabilities_and_model_specific_limits(self):
+        response = self.call(self.raw, 'list_models')
+        self.assertFalse(response.is_error, response.content)
+        models = {model['id']: model for model in response.structured_content['models']}
+        banana = models['nano-banana-3']['inputs']
+        self.assertTrue(banana['maskEditing'])
+        self.assertTrue(banana['svgLayering'])
+        self.assertIn('image/svg+xml', models['nano-banana-3']['output']['mimeTypes'])
+        self.assertEqual(banana['layerDecomposition'], model_definition('nano-banana-3')['capabilities']['layerDecomposition'])
+        self.assertEqual(banana['upscale']['params']['resolution']['enum'], ['2K', '4K', '8K'])
+        self.assertEqual(banana['layers']['maxImages']['default'], 4)
+        self.assertEqual(models['gpt-image-2-5-sunburst']['inputs']['imageSizes'], model_definition('gpt-image-2-5-sunburst')['capabilities']['imageSizes'])
+        self.assertEqual(models['seedream-5-5']['inputs']['imageBackground']['enum'], ['opaque', 'transparent'])
+
+    def test_layer_and_svg_downloads_preserve_bytes_and_composition_metadata(self):
+        layer = png_bytes(12, 16)
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="12" height="16"/>'
+        self.source.layers = [
+            {'url': self.store('generations/source/layers/one.png', layer, 'image/png'), 'zIndex': 2,
+             'boundingBox': {'x': 1, 'y': 2}, 'textRecognition': {'text': 'synthetic'}},
+            {'url': self.store('generations/source/layers/editable.svg', svg, 'image/svg+xml'),
+             'zIndex': 0, 'mimeType': 'image/svg+xml', 'label': 'Editable SVG'}]
+        self.source.save(update_fields=['layers'])
+        for era in ERAS:
+            for tool, arguments in (
+                ('get_generation', {'id': str(self.source.id), 'wait': False}),
+                ('get_download_links', {'ids': [str(self.source.id)], 'variants': ['original']}),
+            ):
+                response = self.call(self.raw, tool, arguments, era)
+                self.assertFalse(response.is_error, response.content)
+                body = response.structured_content
+                outputs = body['generation']['outputs'] if tool == 'get_generation' else body['items'][0]['outputs']
+                self.assertEqual([output['role'] for output in outputs], ['primary', 'layer', 'svg'])
+                self.assertEqual(outputs[1]['boundingBox'], {'x': 1, 'y': 2})
+                self.assertEqual(outputs[1]['textRecognition'], {'text': 'synthetic'})
+                self.assertEqual(outputs[2]['mimeType'], 'image/svg+xml')
+                self.assertEqual(outputs[2]['zIndex'], 0)
+                for output, original in zip(outputs[1:], (layer, svg)):
+                    self.assertEqual(self.storage.read(granted_key(output['urls']['original'])), original)
+                    self.assertIsNotNone(output['urlsExpireAt'])
+            summary = self.call(self.raw, 'search_generations', {'text': 'synthetic source'}, era)
+            self.assertEqual(len(summary.structured_content['items'][0]['outputs']), 1)
+
+    def test_flagging_is_idempotent_scoped_and_visible_in_reads(self):
+        for era in ERAS:
+            arguments = {'id': str(self.source.id), 'flagged': True, 'reason': 'Review edge detail'}
+            response = self.call(self.raw, 'set_flagged', arguments, era)
+            self.assert_structured(response, REGISTRY['set_flagged'].output_schema)
+            self.assertTrue(response.structured_content['changed'])
+            self.assertTrue(response.structured_content['generation']['flagged'])
+            self.assertEqual(response.structured_content['generation']['flagReason'], arguments['reason'])
+            repeated = self.call(self.raw, 'set_flagged', arguments, era)
+            self.assertFalse(repeated.structured_content['changed'])
+            cleared = self.call(self.raw, 'set_flagged', {'id': str(self.source.id), 'flagged': False}, era)
+            self.assertIsNone(cleared.structured_content['generation']['flagReason'])
+        self.assert_tool_error(self.call(self.token(), 'set_flagged', arguments), 'INSUFFICIENT_SCOPE')
+        self.assert_tool_error(self.call(self.raw, 'set_flagged', {**arguments, 'id': str(uuid.uuid4())}), 'NOT_FOUND')
+
+    def test_project_details_are_read_only_and_visibility_filtered(self):
+        visible = Project.objects.create(name='Visible', brief='Synthetic brief', created_at=1, updated_at=1)
+        hidden = Project.objects.create(name='Private', access='admin', created_at=1, updated_at=1)
+        for era in ERAS:
+            response = self.call(self.raw, 'get_project', {'id': str(visible.id)}, era)
+            self.assert_structured(response, REGISTRY['get_project'].output_schema)
+            self.assertEqual(response.structured_content['project']['brief'], 'Synthetic brief')
+            self.assert_tool_error(self.call(self.raw, 'get_project', {'id': str(hidden.id)}, era), 'NOT_FOUND')
+        self.assertEqual(Project.objects.count(), 2)
+
+
+class RegistrySchemaTests(SimpleTestCase):
+    def test_reference_resolution_limits_are_advertised(self):
+        from apps.generation.model_registry import MODEL_REGISTRY
+
+        models = [model for model in MODEL_REGISTRY if model.get('capabilities', {}).get('referenceResolutions')]
+        self.assertTrue(models)
+        for model in models:
+            self.assertEqual(catalog.inputs(model)['referenceResolutions'], model['capabilities']['referenceResolutions'])
+
+    def test_agents_composer_accepts_direct_upscale_and_checks_registry_targets(self):
+        from apps.agents import composer
+
+        context = {'mode': 'upscale', 'model': 'nano-banana-3',
+                   'upscale': {'media': 'image', 'params': {'resolution': '8K'}}}
+        parsed = composer.parse(context)
+        self.assertEqual((parsed['model'], parsed['params']), ('nano-banana-3', {'resolution': '8K'}))
+        with self.assertRaises(composer.Invalid):
+            composer.parse({**context, 'upscale': {'media': 'image', 'params': {'resolution': '3K'}}})
+
+    def test_video_duration_and_upscale_scale_bounds_follow_registry(self):
+        from apps.mcp.tools.generate import video_schema
+        from apps.mcp.tools.finishing import upscale_params
+        from apps.generation.model_registry import MODEL_REGISTRY
+        from apps.mcp import errors
+
+        model = {'id': 'test-video', 'kind': 'video', 'capabilities': {'durationRange': {'min': 3, 'max': 37}}}
+        with patch('apps.mcp.tools.generate.models_of', return_value=[model]):
+            properties = video_schema()['properties']
+            duration = properties['durationSeconds']
+            self.assertEqual((duration['minimum'], duration['maximum']), (3, 37))
+            self.assertEqual(properties['mode']['enum'], ['generate'])
+            self.assertEqual(properties['bitrateMode']['enum'], [])
+        creative = next(model for model in MODEL_REGISTRY if model['id'] == 'magnific-creative')
+        altered = {**creative, 'capabilities': {**creative['capabilities'], 'scaleFactors': ['2x']}}
+        self.assertEqual(catalog.upscale_parameters(altered)['scaleFactor']['enum'], ['2x'])
+        with self.assertRaises(errors.ToolError):
+            upscale_params(altered, {'scaleFactor': '4x'})

@@ -127,6 +127,9 @@ def image_input(body, user_id):
                 item['submissionInput']['generationReferenceFiles'] = files
         except ValueError as error:
             raise InvalidRequest(str(error)) from None
+        if is_provider_model(model, 'gemini'):
+            # Mask editing, SVG layering and layer decomposition ride alongside the generation controls.
+            item['submissionInput'].update(validate_gemini_options(item, body) or {})
         if resolution is not None and resolution is not UNDEFINED and resolution not in capability(model, 'resolutions', []):
             raise InvalidRequest('Unsupported image resolution.')
         if item['aspectRatio'] not in capability(model, 'aspectRatios', []):

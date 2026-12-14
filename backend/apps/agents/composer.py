@@ -51,9 +51,10 @@ def option(name, rule, value):
 def chosen_model(mode, media, name):
     model = model_definition(name) if isinstance(name, str) else None
     kind = 'upscale' if mode == 'upscale' else mode
-    if model is None or model.get('kind') != kind:
+    direct = bool(model and mode == 'upscale' and model.get('capabilities', {}).get('upscaleResolutions'))
+    if model is None or model.get('kind') != kind and not direct:
         raise Invalid(f'composer.model is not {"an" if kind in ("image", "upscale") else "a"} {kind} model.')
-    if mode == 'upscale' and catalog.UPSCALE_PARAMS.get(model['name']) is None:
+    if mode == 'upscale' and not catalog.upscale_parameters(model):
         raise Invalid('composer.model is not an upscale model.')
     if mode == 'upscale' and model.get('capabilities', {}).get('upscaleMedia', 'image') != media:
         raise Invalid(f'composer.model does not upscale {media}.')
@@ -61,7 +62,7 @@ def chosen_model(mode, media, name):
 
 
 def upscale_params(model, value):
-    fields = catalog.UPSCALE_PARAMS[model['name']]
+    fields = catalog.upscale_parameters(model)
     schema = {'type': 'object', 'properties': fields, 'additionalProperties': False}
     if not isinstance(value, dict) or not Draft202012Validator(schema).is_valid(value):
         raise Invalid(f'composer.upscale.params must be {model["name"]} parameters.')
