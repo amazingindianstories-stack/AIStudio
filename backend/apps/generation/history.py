@@ -1,6 +1,6 @@
 """GET /api/history: a library page from services.reads, including composite keysets and canonical filenames, or with
 ``ids=a,b`` those library media generations by id (``{'items', 'missing'}``), for a card shown outside every loaded
-scope."""
+scope; ``ids=<one id>&detail=1`` adds that item's result details for the detail view."""
 import logging
 from django.core.exceptions import ValidationError
 from django.db import DataError
@@ -25,9 +25,11 @@ def history_reads(request):
         return renew_session(request, history_mutation(request, user))
     if 'ids' in request.query_params:
         identifiers = [value for value in request.query_params.get('ids', '').split(',') if value]
-        if not identifiers or len(identifiers) > MAX_BATCH:
-            return Response({'error': f'Ask for 1 to {MAX_BATCH} generation ids.'}, status=400)
-        return renewed(request, Response(get_generations(identifiers, media_only=True, user=user)))
+        detail = request.query_params.get('detail') == '1'
+        most = 1 if detail else MAX_BATCH
+        if not identifiers or len(identifiers) > most:
+            return Response({'error': f'Ask for 1 to {most} generation ids.'}, status=400)
+        return renewed(request, Response(get_generations(identifiers, media_only=True, user=user, detail=detail)))
     try:
         page = query_history(request.query_params, user=user)
     except (ValidationError, DataError) as error:

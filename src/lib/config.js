@@ -111,7 +111,9 @@ export function aspectRatiosForModel(model, kind) {
 
 /** Keep Seedance 2.5's historical fallback even after adding an opt-in tier. */
 export function fallbackResolution(model, resolutions) {
-  return getModelDefinition(model)?.id === "seedance-25" ? "1080p" : resolutions[resolutions.length - 1];
+  if (getModelDefinition(model)?.id === "seedance-25") return "1080p";
+  const implicit = resolutions.filter((resolution) => resolution !== "8K");
+  return implicit[implicit.length - 1] ?? resolutions[resolutions.length - 1];
 }
 
 /**
@@ -119,7 +121,7 @@ export function fallbackResolution(model, resolutions) {
  * `model`. The library composer's model switch and the board's "Create with AI" image controls both use it, so a
  * model offers and clamps the same choices in both. Seedream 5.0 Pro opens at 2K; 21:9 comes back when the new model
  * has it and the old one did not (Omni only offers 16:9/9:16); otherwise a valid choice is kept and an invalid
- * one falls to the model's last resolution or first ratio.
+ * one falls to the model's last resolution below 8K (8K is only ever an explicit choice) or first ratio.
  */
 export function reconcileGenerationSettings(model, kind, previous, hasReference = false) {
   const resolutions = resolutionsForModel(model, kind, hasReference);
@@ -244,7 +246,7 @@ export function supportsBitrateMode(model) {
 export const DEFAULT_IMAGE_QUALITY = "high";
 export const DEFAULT_IMAGE_BACKGROUND = "opaque";
 export const IMAGE_QUALITY_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "X-High", max: "Max" };
-export const IMAGE_BACKGROUND_LABELS = { opaque: "Opaque", transparent: "Transparent" };
+export const IMAGE_BACKGROUND_LABELS = { opaque: "Opaque", transparent: "Transparent", auto: "Auto" };
 
 export function imageQualitiesForModel(model) {
   return capability(model, "qualities", []);
@@ -296,6 +298,7 @@ export function imageQualityFor(model, value) {
 }
 
 export function imageBackgroundFor(model, value) {
+  if (value == null && capability(model, "generationControls", null)) return "auto";
   return imageBackgroundsForModel(model).includes(value) ? value : DEFAULT_IMAGE_BACKGROUND;
 }
 

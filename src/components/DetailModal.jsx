@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { GenerationFolderCue, GenerationTimestamp } from "./MediaCard";
 import { ViewerMedia } from "./ViewerMedia";
+import { GenerationResultDetails } from "./GenerationResultDetails";
 import { LayerPicker } from "./LayeredImage";
 import { generationPieces, layeredResultLabel, pieceDownload } from "@/lib/layered-generations";
 import { isNavigable, viewerList } from "@/lib/viewer-navigation";
@@ -593,6 +594,7 @@ export function DetailModal() {
                 </div>
               )}
 
+              <GenerationResultDetails item={item} />
               <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">
                 Parameters
               </p>

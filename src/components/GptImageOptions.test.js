@@ -87,3 +87,38 @@ test("2.6 offers every image option next to the resolution tiers", () => {
     for (const label of ["Low", "Medium", "High", "X-High", "Max", "Opaque", "Transparent"]) assert.ok(options.includes(label));
   }
 });
+
+
+test("advanced image controls are capability-driven and preserve native transparency", async () => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "http://localhost" });
+  const keys = ["window", "document", "React", "IS_REACT_ACT_ENVIRONMENT"];
+  const before = Object.fromEntries(keys.map((key) => [key, globalThis[key]]));
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, React, IS_REACT_ACT_ENVIRONMENT: true });
+  const previous = useStore.getState();
+  useStore.setState({ mode: "image", model: "Nano Banana Pro", imageGenerationOptions: {} });
+  const root = createRoot(document.querySelector("#root"));
+  try {
+    await act(async () => root.render(React.createElement(Settings)));
+    assert.equal(document.querySelector("select[aria-label='Thinking']"), null);
+    await act(async () => useStore.getState().setModel("Nano Banana 3"));
+    assert.equal(useStore.getState().imageBackground, "auto");
+    const thinking = document.querySelector("select[aria-label='Thinking']");
+    assert.ok(thinking);
+    await act(async () => { thinking.value = "HIGH"; thinking.dispatchEvent(new window.Event("change", { bubbles: true })); });
+    assert.equal(useStore.getState().imageGenerationOptions.thinkingLevel, "HIGH");
+    const custom = [...document.querySelectorAll("input[type=checkbox]")].find((input) => input.parentElement.textContent.includes("Custom"));
+    await act(async () => custom.click());
+    assert.deepEqual(useStore.getState().imageGenerationOptions.dimensions, { width: 1024, height: 1024 });
+    await act(async () => useStore.getState().setImageGenerationOptions({ format: "jpeg", compressionQuality: 90 }));
+    await act(async () => useStore.getState().setImageBackground("transparent"));
+    assert.equal(useStore.getState().imageGenerationOptions.format, "png");
+    assert.equal(useStore.getState().imageGenerationOptions.compressionQuality, undefined);
+    await act(async () => useStore.getState().setModel("Nano Banana Pro"));
+    assert.equal(document.querySelector("#root").innerHTML, "");
+  } finally {
+    await act(async () => root.unmount());
+    useStore.setState(previous, true);
+    Object.assign(globalThis, before);
+    dom.window.close();
+  }
+});

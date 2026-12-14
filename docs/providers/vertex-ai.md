@@ -11,7 +11,7 @@ Interactions. The retired AI Studio key must not be restored. The shared credent
 |---|---|---|---|
 | Nano Banana Pro images | `generation/providers/gemini.py` | `gemini-3-pro-image` | same (GA, global only) |
 | Nano Banana 2.1 images | same | `gemini-nano-banana-2.1` | same (GA, global only); the job's seed is not sent |
-| Nano Banana 3 images | same | `gemini-nano-banana-3` | same (global only); the job's seed is not sent |
+| Nano Banana 3 images | same | `gemini-nano-banana-3` | same (global only); the job's seed is not sent; controls in [nano-banana-3.md](nano-banana-3.md) |
 | Reference prep (identity crops, judging) | `generation/prompting/image_prep.py` | `gemini-2.5-flash` | `gemini-3.8-flash`, thinking level LOW |
 | Board "Create with AI" text | `generation/services/text_execution.py` | `gemini-flash-latest`, `gemini-pro-latest` | `gemini-3.8-flash`, `gemini-3.1-pro-preview` |
 | Audio transcription (composer, talktrack) | `media/audio.py` | `gemini-2.5-flash` | `gemini-3.8-flash` |

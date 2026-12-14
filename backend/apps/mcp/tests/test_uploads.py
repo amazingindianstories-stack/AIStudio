@@ -9,6 +9,7 @@ import hashlib
 import io
 import ipaddress
 import math
+import uuid
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
@@ -172,7 +173,7 @@ class PublicFetchTests(SimpleTestCase):
         self.assertEqual((fetcher.allowed_hosts, fetcher.max_redirects, fetcher.total_timeout, fetcher.max_bytes),
                          (None, 3, 45, 200 * 1024 * 1024))
         self.assertEqual(tool.IMPORT_BYTES, {'image-reference': 30 * 1024 * 1024, 'audio-reference': 15 * 1024 * 1024,
-                                             'video-reference': 200 * 1024 * 1024})
+                                             'video-reference': 200 * 1024 * 1024, 'document-reference': 50 * 1024 * 1024})
 
 
 class UploadToolTests(StorageMixin, McpCase):
@@ -274,10 +275,38 @@ class UploadToolTests(StorageMixin, McpCase):
         for arguments, text in (({'dataBase64': base64.b64encode(self.png).decode()}, 'contentType is required'),
                                 ({'dataBase64': 'not base64!', 'contentType': 'image/png'}, 'not valid base64'),
                                 ({'dataBase64': base64.b64encode(b'x' * (tool.INLINE_BYTES + 1)).decode(), 'contentType': 'image/png'}, '2.5 MB'),
-                                ({'dataBase64': base64.b64encode(b'text').decode(), 'contentType': 'text/plain'}, 'not an image, audio or video'),
+                                ({'dataBase64': base64.b64encode(b'text').decode(), 'contentType': 'application/octet-stream'}, 'not an image, audio, video or document'),
+                                ({'dataBase64': base64.b64encode(b'# notes').decode(), 'contentType': 'text/markdown'}, 'not an image, audio, video or document'),
                                 ({'dataBase64': base64.b64encode(b'text').decode(), 'contentType': 'image/png'}, 'not a image/png file')):
             with self.subTest(text=text):
                 self.assertIn(text, self.assert_tool_error(self.upload(arguments), 'INVALID_INPUT')['message'])
+
+    def test_document_upload_and_nb3_generation_options_share_the_web_contract(self):
+        Pricing.objects.bulk_create([Pricing(model='Nano Banana 3', unit_cost_cents=4, unit='per_image', notes='')], ignore_conflicts=True)
+        document = self.ready(self.inline(b'A product specification for a glass teapot.', 'text/plain'))
+        self.assertEqual(document['kind'], 'document')
+        result = self.call(self.raw, 'generate_image', {'model': 'nano-banana-3', 'prompt': 'Illustrate the specification',
+            'documentReferenceIds': [document['id']], 'imageBackground': 'transparent',
+            'imageGenerationOptions': {'dimensions': {'width': 1920, 'height': 1080}, 'thinkingLevel': 'HIGH'}, 'wait': False})
+        self.assert_structured(result, results.RESULT_SCHEMA)
+        row = Generation.objects.get(pk=result.structured_content['generation']['id'])
+        self.assertEqual(row.submission_input['generationOptions']['thinkingLevel'], 'HIGH')
+        self.assertEqual(row.submission_input['generationOptions']['dimensions'], {'width': 1920, 'height': 1080})
+        self.assertEqual(row.submission_input['generationReferenceFiles'], ['/api/media/' + UploadSession.objects.get(pk=document['id']).key])
+
+    def test_video_and_document_references_refuse_library_generations_with_upload_only_guidance(self):
+        clip = Generation.objects.create(id=uuid.uuid4(), kind='video', status='succeeded', prompt='clip', model='Seedance 2.5',
+                                         url='/api/media/generations/clip.mov', user_id=self.user.id, created_at=1, updated_at=1)
+        picture = Generation.objects.create(id=uuid.uuid4(), kind='image', status='succeeded', prompt='still', model='Nano Banana 2.1',
+                                            url='/api/media/generations/still.png', user_id=self.user.id, created_at=1, updated_at=1)
+        for name in ('videoReferenceIds', 'documentReferenceIds'):
+            for row in (clip, picture):
+                with self.subTest(name=name, kind=row.kind):
+                    message = self.assert_tool_error(self.call(self.raw, 'generate_image', {
+                        'model': 'nano-banana-3', 'prompt': 'Use the reference', name: [str(row.id)], 'wait': False}), 'NOT_FOUND')['message']
+                    self.assertIn('library generations are not accepted', message)
+                    self.assertNotIn('finished', message)
+        self.assertEqual(Generation.objects.count(), 2)
 
     def test_replays_return_the_same_reference_and_a_reused_key_with_other_bytes_conflicts(self):
         # Without a key every call stores a new reference, even for the same bytes.

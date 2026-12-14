@@ -20,7 +20,7 @@ from ..history_parameters import decode_cursor, page_limit
 from ..library_filters import (apply_library_filters, parse_library_filters, library_options,
     query_fingerprint, decode_library_cursor, encode_library_cursor)
 from ..models import Generation
-from ..serialization import generation_item
+from ..serialization import generation_details, generation_item
 from ..updates import operand_text
 
 JS_WHITESPACE = '\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
@@ -191,7 +191,7 @@ def canonical_id(value):
         return None
 
 
-def get_generations(identifiers, *, media_only=False, user=None):
+def get_generations(identifiers, *, media_only=False, user=None, detail=False):
     """Up to MAX_BATCH generations by id: ``items`` in the order asked, each generation once, and ``missing``,
     the ids that are malformed or name no generation. ``media_only`` leaves out board text jobs, as every library
     scope does (``base_query``)."""
@@ -212,7 +212,8 @@ def get_generations(identifiers, *, media_only=False, user=None):
             missing.append(value)
         elif str(row.id) not in seen:
             seen.add(str(row.id))
-            items.append(generation_item(row, names.get(str(row.id), {}).get('filename')))
+            item = generation_item(row, names.get(str(row.id), {}).get('filename'))
+            items.append({**item, **generation_details(row)} if detail else item)
     return {'items': items, 'missing': missing}
 
 

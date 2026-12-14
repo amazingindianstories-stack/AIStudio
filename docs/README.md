@@ -26,6 +26,7 @@
 | [operations/release-runbook.md](operations/release-runbook.md) | Release gates, staging and rolling a backend commit to Railway, rollback |
 | [operations/managed-portraits.md](operations/managed-portraits.md) | Rollout and rollback of the automatic BytePlus portrait pool |
 | [operations/video-posters.md](operations/video-posters.md) | First-frame posters for finished videos, how library cards and the chat panel use them, and running the `backfill_video_posters` command |
+| [providers/nano-banana-3.md](providers/nano-banana-3.md) | Nano Banana 3 generation controls, transparency, grounding, file references, estimates and API coverage boundaries |
 | [providers/omnihuman.md](providers/omnihuman.md) | BytePlus OmniHuman 2.0 inputs, task lifecycle and activation prerequisites |
 | [providers/seedance-4k.md](providers/seedance-4k.md) | Seedance 2.5 4K: provider contract, ratios and dimensions, estimates and reconciliation, deployment and rollback |
 | [providers/vertex-ai.md](providers/vertex-ai.md) | Moving Gemini calls to Vertex AI: credentials, IAM, variables, which Railway services need them, models and limits |

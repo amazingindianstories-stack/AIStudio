@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import unittest
 import time
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -323,6 +324,45 @@ class PrimitiveTests(SimpleTestCase):
                 transcribe_audio_input(SimpleNamespace(id=identifier,model='Gemini (fixture)',
                     submission_input=intent),provider,store)
             provider.transcribe.assert_not_called()
+
+
+class TallPreviewTests(SimpleTestCase):
+    """NB3 8K 1:8 (2816x22528) must still yield WebP previews; the master is never touched."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        try:
+            import pyvips
+        except (ImportError, OSError):
+            raise unittest.SkipTest('libvips unavailable')
+        base = pyvips.Image.black(2816, 22528, bands=3)
+        image = base.bandjoin(pyvips.Image.black(2816, 22528) + 128)
+        cls.png = bytes(image.copy(interpretation='srgb').write_to_buffer('.png', compression=0))
+
+    def _assert_tiers(self, tiers):
+        import pyvips
+        self.assertEqual(set(tiers), {2048, 1280, 512, 256})
+        for width, data in tiers.items():
+            out = pyvips.Image.new_from_buffer(data, '')
+            self.assertLessEqual(out.height, 16383)
+            self.assertLessEqual(out.width, width)
+            self.assertEqual(out.bands, 4)
+            self.assertAlmostEqual(out.width / out.height, 2816 / 22528, delta=0.01)
+
+    def test_bytes_path_bounds_height(self):
+        from .derivatives import encode_tiers_from_bytes
+        original = self.png
+        self._assert_tiers(encode_tiers_from_bytes(original, (2048, 1280, 512, 256)))
+        self.assertEqual(original, self.png)
+
+    def test_file_path_bounds_height(self):
+        from .derivatives import encode_tiers_from_file
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'tall.png'
+            path.write_bytes(self.png)
+            self._assert_tiers(encode_tiers_from_file(path, (2048, 1280, 512, 256)))
+            self.assertEqual(path.read_bytes(), self.png)
 
 
 @override_settings(ROOT_URLCONF=__name__)

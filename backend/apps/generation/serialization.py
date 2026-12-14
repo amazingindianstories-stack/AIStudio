@@ -62,6 +62,12 @@ def generation_item(row, filename=None):
                 result[name] = row.submission_input[key]
         if isinstance(row.submission_input.get('layers'), dict):
             result['imageLayers'] = row.submission_input['layers']
+    if row.kind == 'image' and isinstance(row.submission_input, dict) and isinstance(row.submission_input.get('generationOptions'), dict):
+        result['imageGenerationOptions'] = row.submission_input['generationOptions']
+        if row.submission_input.get('generationReferenceFiles'):
+            result['imageReferenceFiles'] = row.submission_input['generationReferenceFiles']
+        if row.submission_input['generationOptions'].get('background'):
+            result['imageBackground'] = row.submission_input['generationOptions']['background']
     # Transcriptions list under their file name, as the transcription response describes them.
     if row.kind == 'audio' and isinstance(row.submission_input, dict) and row.submission_input.get('operation') == 'audio-transcription':
         original = row.submission_input.get('originalName')
@@ -74,3 +80,13 @@ def public_error(row, diagnostic):
     """Provider/transport diagnostics are private, including historical rows (see failure_copy)."""
     from .failure_copy import public_message
     return public_message(row, diagnostic)
+
+
+DETAIL_KEYS = ('generatedText', 'thoughtSummaries', 'additionalImages', 'groundingSources', 'groundingSupports', 'searchEntryPoint')
+
+
+def generation_details(row):
+    """Result details only the detail view reads (GET /api/history?ids=<id>&detail=1); list, realtime and cached
+    items never carry them."""
+    usage = row.provider_usage if isinstance(getattr(row, 'provider_usage', None), dict) else {}
+    return {key: usage[key] for key in DETAIL_KEYS if usage.get(key)}
