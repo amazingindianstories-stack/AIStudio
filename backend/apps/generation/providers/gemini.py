@@ -117,7 +117,9 @@ def build_payload(input, env=None):
     else:
         image_config = {'aspectRatio': input.get('aspectRatio') or '1:1', 'imageSize': input.get('imageSize') or '1K'}
         if layers:
-            image_config['background'] = 'transparent'
+            # Official NB3 docs: leave background unset/AUTO for raster decomposition (forcing transparent makes Layer 0
+            # transparent too) and request PNG output via imageOutputOptions.mimeType.
+            image_config['imageOutputOptions'] = {'mimeType': 'image/png'}
     config = {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': image_config}
     model = definition(input.get('modelDisplay'))
     if type(input.get('seed')) in (int, float) and not (model['providerModelId'] in VERTEX_NO_SEED and google_genai.is_vertex(env)):
