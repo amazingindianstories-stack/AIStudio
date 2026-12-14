@@ -1,6 +1,5 @@
 "use client";
 
-import { taggedMaskQuoteRequest } from './tagged-mask';
 import { notify, dismissNotice } from "./notify";
 
 // The last reference-audio limit notice, so a later attempt can withdraw it once the clips change.
@@ -555,7 +554,6 @@ export const useStore = create((set, get) => ({
   imageLayers: { enabled: false, maxImages: 30, textRecognition: false },
   imageTask: null,
   imageMask: null,
-  maskQuote: null,
   maskEditorTarget: null,
   // The Agents chat's LLM and thinking level (agent-model.js); setAgentModel clamps the level.
   agentModel: DEFAULT_AGENT_MODEL,
@@ -825,7 +823,7 @@ export const useStore = create((set, get) => ({
   setImageQuality: (imageQuality) => set((s) => ({ imageQuality: imageQualityFor(s.model, imageQuality) })),
   setImageLayers: (patch) => set((s) => ({ imageLayers: { ...s.imageLayers, ...patch }, ...(patch.enabled ? { imageTask: null, imageMask: null } : {}) })),
   setImageTask: (imageTask) => set((s) => ({ imageTask, ...(imageTask ? { imageLayers: { ...s.imageLayers, enabled: false }, imageMask: null } : {}) })),
-  setImageMask: (imageMask) => set((s) => ({ imageMask, maskQuote: null, ...(imageMask ? { imageTask: null, imageLayers: { ...s.imageLayers, enabled: false } } : {}) })),
+  setImageMask: (imageMask) => set((s) => ({ imageMask, ...(imageMask ? { imageTask: null, imageLayers: { ...s.imageLayers, enabled: false } } : {}) })),
   openMaskEditor: (maskEditorTarget) => set({ maskEditorTarget }),
   // Attaches a painted mask to the image composer. Keeps the current mode and model when they
   // already support mask editing (setMode would reset the model to the image default).
@@ -1317,14 +1315,6 @@ export const useStore = create((set, get) => ({
       if (videoProblem) {
         set({ generating: false });
         videoProblemNotice = notify(videoProblem.message);
-        return [];
-      }
-    }
-    if (s.mode === 'image' && s.imageMask?.regions && supportsMaskEditing(s.model)) {
-      const quote = taggedMaskQuoteRequest(s);
-      if (!s.maskQuote || s.maskQuote.key !== quote.key) {
-        set({ generating: false });
-        notify('Review the tagged mask cost estimate before submitting.');
         return [];
       }
     }

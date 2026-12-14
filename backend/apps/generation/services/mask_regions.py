@@ -1,10 +1,10 @@
 """Tagged masks use independent paid jobs, each depending on the previous immutable output."""
-import base64
 import io
 from uuid import uuid4
 
 from django.db import connection, transaction
 from apps.common.leases import now_ms
+from apps.common.responses import log_activity
 from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.generation.realtime import publish_best_effort
@@ -41,15 +41,7 @@ def validate_images(mask_edit, storage):
     from PIL import Image, ImageOps
 
     def read(ref, maximum):
-        if ref.startswith('data:') and len(ref) > 4 * ((maximum + 2) // 3) + 100:
-            raise ValueError('Mask edit image exceeds its byte limit.')
-        value = storage.read_as_base64(ref)
-        if len(value['data']) > 4 * ((maximum + 2) // 3):
-            raise ValueError('Mask edit image exceeds its byte limit.')
-        data = base64.b64decode(value['data'], validate=True)
-        if len(data) > maximum:
-            raise ValueError('Mask edit image exceeds its byte limit.')
-        image = Image.open(io.BytesIO(data))
+        image = Image.open(io.BytesIO(storage.read_reference_bytes(ref, max_bytes=maximum)['bytes']))
         if not 262144 <= image.width * image.height <= 4194304 or not 1/8 <= image.width / image.height <= 8:
             raise ValueError('Tagged mask edits require a base and masks from 0.26 to 4.2 MP, with aspect ratio 1:8 to 8:1.')
         image.load()
@@ -102,13 +94,13 @@ def ready(item):
         return False
     if previous and previous.status == 'succeeded' and previous.url:
         return True
-    skip_remaining(item, 'A previous region did not finish. This region was skipped.')
+    skip_remaining(item, 'A previous region did not finish. This region was skipped.', info['index'])
     return False
 
 
-def skip_remaining(item, reason):
+def skip_remaining(item, reason, start):
     now = now_ms()
-    pending = list(rows(item).filter(status='queued', submission_input__maskChain__index__gte=chain(item)['index']))
+    pending = list(rows(item).filter(status='queued', submission_input__maskChain__index__gte=start))
     for row in pending:
         Generation.objects.filter(pk=row.id, status='queued').update(status='cancelled', cancellation_state='confirmed',
             provider_status='MASK_SKIPPED', error=reason, cost_cents=0, cost_basis=cost_basis.CANCELLED_BEFORE_SUBMISSION,
@@ -121,13 +113,13 @@ def settle(item):
     if chain(item) and item.status in ('failed', 'cancelled'):
         with transaction.atomic():
             lock(chain(item)['rootId'])
-            skip_remaining(item, 'A previous region did not finish. This region was skipped.')
+            skip_remaining(item, 'A previous region did not finish. This region was skipped.', chain(item)['index'])
 
 
 def cancel(item):
     with transaction.atomic():
         lock(chain(item)['rootId'])
-        skip_remaining(item, 'Remaining regions were cancelled. Completed outputs were kept.')
+        skip_remaining(item, 'Remaining regions were cancelled. Completed outputs were kept.', 0)
     # Synchronous Gemini calls cannot be recalled. A running step retains its output and billing evidence.
     return Generation.objects.get(pk=item.id), 'Remaining regions stopped. Any running region will finish and be kept.'
 
@@ -143,11 +135,16 @@ def base_image(item, fallback):
     return previous.url
 
 
-def public_steps(item):
+def public_chain(item):
     from apps.generation.cost_basis import item_price
-    return [{'id': str(row.id), 'tag': chain(row)['tag'], 'instruction': chain(row)['instruction'],
-             'status': 'skipped' if row.provider_status == 'MASK_SKIPPED' else row.status,
-             'url': row.url, 'priceCents': item_price(row)} for row in rows(item)]
+    steps = list(rows(item))
+    return {'maskChain': chain(item), 'canCancel': any(row.status == 'queued' for row in steps),
+        'maskSteps': [{'id': str(row.id), 'tag': chain(row)['tag'], 'instruction': chain(row)['instruction'],
+            'status': 'skipped' if row.provider_status == 'MASK_SKIPPED' else row.status,
+            'url': row.url, 'priceCents': item_price(row)} for row in steps],
+        'imageMask': {'baseImage': steps[0].submission_input['maskEdit']['baseImage'],
+            'regions': [{'tag': chain(row)['tag'], 'instruction': chain(row)['instruction'],
+                'mask': row.submission_input['maskEdit']['mask']} for row in steps]}}
 
 
 def persist_chain(result, admit=None):
@@ -169,5 +166,7 @@ def persist_chain(result, admit=None):
                         'tag': region['tag'], 'instruction': region['instruction'], 'originalPrompt': result['prompt']}}}
             admitted(admit, values)
             row = persist(values)
+            log_activity(result['userId'], 'generate', {'id': values['id'], 'kind': values['kind'], 'model': values['model'],
+                'costCents': values['costCents']})
             first = first or row
     return generation_item(first)

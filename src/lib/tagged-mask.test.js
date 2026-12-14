@@ -18,7 +18,7 @@ test("the quote request carries tags and instructions but never mask bytes", () 
   assert.ok(!request.key.includes("BBBB") && !request.key.includes("AAAA"));
 });
 
-test("the quote key changes with the instructions so a stale estimate cannot authorise a changed edit", () => {
+test("the quote key changes with the instructions and batch so the estimate is refreshed", () => {
   const edited = { ...base, imageMask: { ...base.imageMask, regions: [{ ...base.imageMask.regions[0], instruction: "Green" }, base.imageMask.regions[1]] } };
   assert.notEqual(taggedMaskQuoteRequest(base).key, taggedMaskQuoteRequest(edited).key);
   assert.notEqual(taggedMaskQuoteRequest(base).key, taggedMaskQuoteRequest({ ...base, batchCount: 3 }).key);

@@ -51,9 +51,6 @@ def provider_for(item, env=None):
 
 
 def can_cancel(item, env=None):
-    from .mask_regions import chain, rows
-    if chain(item):
-        return rows(item).filter(status='queued').exists()
     if item.status not in ACTIVE or not provider_for(item, env) or item.cancellation_state in UNSETTLED:
         return False
     if item.provider_status in ('SUBMISSION_PENDING', 'SUBMISSION_UNCERTAIN', 'DOWNLOAD_PENDING'):
@@ -62,6 +59,13 @@ def can_cancel(item, env=None):
         return item.status == 'queued'
     provider = provider_for(item, env)
     return provider in ('omni', 'nb3') or item.provider_status not in ('running', 'generating', 'done', 'succeeded', 'completed')
+
+
+def authorize(item, actor):
+    if item is None:
+        raise CancelError('Generation not found.', 404)
+    if str(item.user_id) != str(actor.id) and actor.role != 'admin':
+        raise CancelError('Only the owner or an admin can cancel this generation.', 403)
 
 
 def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=None, defer=False):
@@ -79,15 +83,14 @@ def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=Non
     env = os.environ if env is None else env
     adapters = adapters or ADAPTERS
     owner, now = 'cancel-' + uuid4().hex, now_ms()
+    from .mask_regions import chain, cancel
+    plain = Generation.objects.filter(pk=identifier).first()
+    if plain is not None and chain(plain):
+        authorize(plain, actor)
+        return cancel(plain)
     with transaction.atomic():
         item = Generation.objects.select_for_update().filter(pk=identifier).first()
-        if item is None:
-            raise CancelError('Generation not found.', 404)
-        if str(item.user_id) != str(actor.id) and actor.role != 'admin':
-            raise CancelError('Only the owner or an admin can cancel this generation.', 403)
-        from .mask_regions import chain, cancel
-        if chain(item):
-            return cancel(item)
+        authorize(item, actor)
         if item.status == 'cancelled':
             return item, None
         if not provider_for(item, env):

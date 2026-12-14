@@ -10,9 +10,12 @@ from PIL import Image
 
 from apps.admin_dashboard import tests as session_fixtures
 from apps.media.storage import MemoryAdapter, StorageService
+from apps.common.models import ActivityLog
+from apps.media.errors import MediaTooLargeError
 from .models import Generation
 from .serialization import generation_item
-from .services import mask_regions
+from .services import admission, mask_regions
+from .services.cancellation import cancel_generation
 from .services.image_execution import Dependencies, execute_image
 from .test_enqueue import data_url
 from .test_image_execution import Signal, png
@@ -74,6 +77,13 @@ class TaggedMaskEnqueueTests(TransactionTestCase):
         self.assertNotIn('maskChain', stored)
         self.assertEqual(stored['imageMask'], row.submission_input['maskEdit'])
 
+    def test_single_untagged_mask_keeps_its_output_options(self):
+        self.cookie()
+        response = self.post('image', {'model': MODEL, 'prompt': 'Fix the sky', 'imageGenerationOptions': {'systemInstruction': 'Be subtle'},
+            'imageMask': {'baseImage': data_url(base_png()), 'mask': data_url(mask_png())}})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertRefused({**mask_body([region('Shirt')]), 'imageGenerationOptions': {'systemInstruction': 'Be subtle'}}, 'opaque PNG')
+
     def test_single_mask_still_requires_mask_and_base(self):
         self.cookie()
         self.assertRefused({'model': MODEL, 'prompt': 'x', 'imageMask': {'baseImage': data_url(base_png())}}, 'imageMask')
@@ -106,7 +116,12 @@ class TaggedMaskEnqueueTests(TransactionTestCase):
         self.assertIn('Region Hat: Make the Hat blue', second.prompt)
         self.assertEqual(second.submission_input['maskChain']['originalPrompt'], 'Recolour the scene')
 
+        logged = ActivityLog.objects.filter(action='generate').order_by('created_at')
+        self.assertEqual(sorted((entry.detail['id'], entry.detail['costCents']) for entry in logged),
+                         sorted((str(row.id), row.cost_cents) for row in (first, second)))
+
         item = response.json()
+        self.assertTrue(item['canCancel'])
         self.assertEqual([(s['tag'], s['instruction'], s['status']) for s in item['maskSteps']],
                          [('Shirt', 'Make the Shirt blue', 'queued'), ('Hat', 'Make the Hat blue', 'queued')])
         self.assertEqual([r['tag'] for r in item['imageMask']['regions']], ['Shirt', 'Hat'])
@@ -136,6 +151,13 @@ class TaggedMaskEnqueueTests(TransactionTestCase):
         output = io.BytesIO()
         Image.new('RGB', SIZE, (255, 255, 255)).save(output, format='JPEG')
         self.assertRefused(mask_body([region('Shirt', mask=data_url(output.getvalue(), 'image/jpeg'))]), 'lossless PNG')
+
+    def test_stored_mask_reads_are_bounded(self):
+        storage = StorageService(MemoryAdapter())
+        storage.primary.put('generations/huge.png', b'\0' * (mask_regions.MAX_MASK_BYTES + 1), 'image/png', '')
+        with self.assertRaises(MediaTooLargeError):
+            mask_regions.validate_images({'baseImage': data_url(base_png()),
+                'regions': [{'tag': 'Shirt', 'instruction': 'Blue', 'mask': '/api/media/generations/huge.png'}]}, storage)
 
     def test_tagged_masks_are_refused_by_models_without_mask_editing(self):
         self.cookie()
@@ -189,6 +211,31 @@ class TaggedMaskChainTests(TransactionTestCase):
         for row in (second, third):
             row.refresh_from_db()
             self.assertEqual((row.status, row.cost_cents), ('cancelled', 0))
+
+    def test_stop_from_any_region_cancels_every_queued_region(self):
+        first, second, third, fourth = self.make_chain(4)
+        Generation.objects.filter(pk=first.pk).update(status='running')
+        actor = SimpleNamespace(id=session_fixtures.UID, role='user')
+        item, _ = cancel_generation(fourth.id, actor)
+        self.assertEqual(Generation.objects.get(pk=first.pk).status, 'running')
+        for row in (second, third, fourth):
+            row.refresh_from_db()
+            self.assertEqual((row.status, row.cost_cents), ('cancelled', 0))
+        self.assertFalse(generation_item(item)['canCancel'])
+
+    def test_regions_waiting_on_a_predecessor_hold_no_queue_place(self):
+        from .services.enqueue import now_ms
+        first, second, third = self.make_chain()
+        Generation.objects.filter(pk=first.pk).update(status='running')
+        later = Generation.objects.create(kind='image', status='queued', prompt='other', model=MODEL, aspect_ratio='1:1',
+            created_at=now_ms() + 10, updated_at=now_ms() + 10, user_id=session_fixtures.UID)
+        current = admission.snapshot(later, now=now_ms(), best_of=1)
+        self.assertTrue(current['user_eligible'])
+        self.assertEqual(current['older'], 0)
+        self.assertFalse(admission.snapshot(second, now=now_ms(), best_of=1)['user_eligible'])
+        Generation.objects.filter(pk=first.pk).update(status='succeeded', url='/api/media/generations/one.png')
+        self.assertTrue(admission.snapshot(second, now=now_ms(), best_of=1)['user_eligible'])
+        self.assertFalse(admission.snapshot(third, now=now_ms(), best_of=1)['user_eligible'])
 
     def test_a_later_region_edits_the_previous_output_not_the_original_base(self):
         first, second, _ = self.make_chain()

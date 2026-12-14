@@ -35,6 +35,8 @@ with global_user_limit as (
       left join running_by_user r on r.user_id = q.user_id
       left join user_limits ul on ul.user_id = q.user_id and ul.key = 'maxConcurrentJobs'
       where q.status = 'queued' and q.kind in ('image', 'video', 'text') and q.user_id is not null
+        and not exists (select 1 from generations p
+          where p.id = (q.submission_input #>> '{maskChain,previousId}')::uuid and p.status in ('queued', 'running'))
     ), eligible_queue as (
       select * from ranked_queue
       where user_rank <= greatest(user_cap - user_running, 0)

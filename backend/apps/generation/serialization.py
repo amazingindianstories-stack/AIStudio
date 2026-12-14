@@ -71,13 +71,9 @@ def generation_item(row, filename=None):
             result['imageBackground'] = row.submission_input['generationOptions']['background']
     if row.kind == 'image' and isinstance(row.submission_input, dict) and row.submission_input.get('maskEdit'):
         result['imageMask'] = row.submission_input['maskEdit']
-        from .services.mask_regions import chain, rows, public_steps
+        from .services.mask_regions import chain, public_chain
         if chain(row):
-            result['maskChain'] = chain(row)
-            result['maskSteps'] = public_steps(row)
-            result['imageMask'] = {'baseImage': rows(row).first().submission_input['maskEdit']['baseImage'],
-                'regions': [{'tag': chain(step)['tag'], 'instruction': chain(step)['instruction'],
-                             'mask': step.submission_input['maskEdit']['mask']} for step in rows(row)]}
+            result.update(public_chain(row))
     # Transcriptions list under their file name, as the transcription response describes them.
     if row.kind == 'audio' and isinstance(row.submission_input, dict) and row.submission_input.get('operation') == 'audio-transcription':
         original = row.submission_input.get('originalName')

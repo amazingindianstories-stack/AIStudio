@@ -6,6 +6,21 @@ import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 
 const COLORS = ['#ef4444', '#38bdf8', '#a78bfa', '#fbbf24'];
+const TINT_ALPHA = 145 / 255;
+
+function rebuildTint(layer) {
+  const { canvas, tint } = layer;
+  const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+  const data = pixels.data;
+  const [r, g, b] = layer.color.match(/\w\w/g).map((value) => parseInt(value, 16));
+  for (let i = 0; i < data.length; i += 4) {
+    data[i + 3] = data[i] > 127 ? 255 : 0;
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
+  tint.getContext('2d').putImageData(pixels, 0, 0);
+}
 
 function binaryMask(canvas) {
   const result = document.createElement('canvas');
@@ -51,30 +66,22 @@ export function MaskEditorModal() {
     const ctx = display.getContext('2d');
     ctx.globalAlpha = 1;
     ctx.drawImage(baseImageRef.current, 0, 0, display.width, display.height);
-    for (const layer of layersRef.current) {
-      const tint = document.createElement('canvas');
-      tint.width = display.width;
-      tint.height = display.height;
-      const tctx = tint.getContext('2d');
-      const pixels = layer.canvas.getContext('2d').getImageData(0, 0, tint.width, tint.height);
-      const rgb = layer.color.match(/\w\w/g).map((value) => parseInt(value, 16));
-      for (let i = 0; i < pixels.data.length; i += 4) {
-        const alpha = pixels.data[i] > 127 ? 145 : 0;
-        pixels.data.set([...rgb, alpha], i);
-      }
-      tctx.putImageData(pixels, 0, 0);
-      ctx.drawImage(tint, 0, 0);
-    }
+    ctx.globalAlpha = TINT_ALPHA;
+    for (const layer of layersRef.current) ctx.drawImage(layer.tint, 0, 0);
+    ctx.globalAlpha = 1;
   };
 
   const makeLayer = (width, height, color, values = {}) => {
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    const [canvas, tint] = [0, 1].map(() => {
+      const element = document.createElement('canvas');
+      element.width = width;
+      element.height = height;
+      return element;
+    });
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, width, height);
-    return { tag: '', instruction: '', ...values, color, canvas };
+    return { tag: '', instruction: '', ...values, color, canvas, tint };
   };
 
   useEffect(() => {
@@ -100,7 +107,10 @@ export function MaskEditorModal() {
         const entries = target.existingRegions || [{ mask: target.existingMask }];
         const loaded = await Promise.all(entries.map(async (entry, i) => {
           const layer = makeLayer(img.naturalWidth, img.naturalHeight, COLORS[i], entry);
-          if (entry.mask) layer.canvas.getContext('2d').drawImage(await load(entry.mask), 0, 0, img.naturalWidth, img.naturalHeight);
+          if (entry.mask) {
+            layer.canvas.getContext('2d').drawImage(await load(entry.mask), 0, 0, img.naturalWidth, img.naturalHeight);
+            rebuildTint(layer);
+          }
           return layer;
         }));
         if (cancelled) return;
@@ -130,14 +140,21 @@ export function MaskEditorModal() {
   const paintSegment = (from, to) => {
     const layer = layersRef.current[selected];
     if (!layer) return;
-    const ctx = layer.canvas.getContext('2d');
-    ctx.strokeStyle = tool === 'brush' ? '#ffffff' : '#000000';
-    ctx.lineWidth = brushSize * Math.max(0.5, Math.max(layer.canvas.width, layer.canvas.height) / 1024);
-    ctx.lineCap = ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(from.x, from.y);
-    ctx.lineTo(to.x, to.y);
-    ctx.stroke();
+    const width = brushSize * Math.max(0.5, Math.max(layer.canvas.width, layer.canvas.height) / 1024);
+    const stroke = (ctx, color, operation) => {
+      ctx.globalCompositeOperation = operation;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+      ctx.globalCompositeOperation = 'source-over';
+    };
+    const brush = tool === 'brush';
+    stroke(layer.canvas.getContext('2d'), brush ? '#ffffff' : '#000000', 'source-over');
+    stroke(layer.tint.getContext('2d'), layer.color, brush ? 'source-over' : 'destination-out');
     setHasStrokes(true);
     setFormError('');
     renderComposite();
@@ -159,11 +176,13 @@ export function MaskEditorModal() {
   };
   const handlePointerUp = () => { drawingRef.current = false; lastPointRef.current = null; };
   const clearMask = () => {
-    const canvas = layersRef.current[selected]?.canvas;
-    if (!canvas) return;
+    const layer = layersRef.current[selected];
+    if (!layer) return;
+    const { canvas, tint } = layer;
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
+    tint.getContext('2d').clearRect(0, 0, tint.width, tint.height);
     renderComposite();
   };
   const updateLayer = (key, value) => {
@@ -181,6 +200,7 @@ export function MaskEditorModal() {
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, layer.canvas.width, layer.canvas.height);
       ctx.drawImage(img, 0, 0, layer.canvas.width, layer.canvas.height);
+      rebuildTint(layer);
       setHasStrokes(true);
       renderComposite();
       URL.revokeObjectURL(url);

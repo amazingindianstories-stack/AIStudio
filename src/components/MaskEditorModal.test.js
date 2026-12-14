@@ -46,6 +46,7 @@ function installFakeCanvas(window) {
       },
       getImageData: () => ({ data: new Uint8ClampedArray(pixels(canvas)) }),
       putImageData: (image) => pixels(canvas).set(image.data),
+      clearRect: (x, y, w, h) => paint(x, y, x + w, y + h, 0),
       drawImage: () => {},
     });
   };

@@ -614,7 +614,7 @@ export function ImageOptionsSummary({ s }) {
       {s.mode === "image" && s.imageMask && supportsMaskEditing(s.model) && (
         <>
           <span className="composer-secondary-setting text-white/35">·</span>
-          <span className="composer-secondary-setting text-brand">{s.imageMask.regions ? `${s.imageMask.regions.length} tagged regions` : "Mask edit"}</span>
+          <span className="composer-secondary-setting text-brand">{s.imageMask.regions ? `${s.imageMask.regions.length} tagged region${s.imageMask.regions.length === 1 ? "" : "s"}` : "Mask edit"}</span>
           <TaggedMaskQuote />
         </>
       )}

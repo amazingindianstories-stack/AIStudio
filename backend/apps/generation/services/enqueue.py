@@ -172,13 +172,13 @@ def validate_gemini_options(item, body):
                 options['maskEdit'] = {'baseImage': mask['baseImage'].strip(), 'regions': validate_regions(mask)}
             except ValueError as error:
                 raise InvalidRequest(str(error)) from None
+            controls = body.get('imageGenerationOptions') or {}
+            if (body.get('imageReferenceFiles') or controls.get('youtubeUrl') or controls.get('systemInstruction')
+                    or controls.get('dimensions') or controls.get('background') == 'transparent'
+                    or body.get('imageBackground') == 'transparent' or controls.get('format') == 'jpeg'):
+                raise InvalidRequest('Tagged mask edits require opaque PNG output without custom dimensions, system instructions, videos or documents.')
         else:
             options['maskEdit'] = {'baseImage': mask['baseImage'].strip(), 'mask': mask['mask'].strip()}
-        controls = body.get('imageGenerationOptions') or {}
-        if (body.get('imageReferenceFiles') or controls.get('youtubeUrl') or controls.get('systemInstruction')
-                or controls.get('dimensions') or controls.get('background') == 'transparent'
-                or body.get('imageBackground') == 'transparent' or controls.get('format') == 'jpeg'):
-            raise InvalidRequest('Hard mask edits require opaque PNG output without custom dimensions, system instructions, videos or documents.')
     if task is not None:
         if task == 'SVG_LAYERING':
             if not capability(model, 'svgLayering', False):
