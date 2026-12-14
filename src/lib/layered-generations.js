@@ -13,7 +13,7 @@ export function generationPieces(item, portraitAssets = []) {
     ...layers.map((layer, index) => ({
       ...layer,
       key: `layer-${layer.originalIndex}`,
-      label: `Layer ${index + 1}`,
+      label: layer.label || `Layer ${index + 1}`,
     })),
   ];
   const source = referenceDisplayUrl(item.referenceImages?.[0], portraitAssets);

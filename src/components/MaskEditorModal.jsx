@@ -6,6 +6,9 @@ import { useStore } from "@/lib/store";
 import { pickerModels, supportsMaskEditing } from "@/lib/config";
 import { cn } from "@/lib/utils";
 
+const TINT_RGB = [239, 68, 68];
+const TINT_ALPHA = 145 / 255;
+
 /**
  * Interactive binary mask editor for hard mask-based editing (BASE_IMAGE + MASK).
  * White pixels in the exported PNG mark editable regions; black pixels preserve the base image.
@@ -21,6 +24,7 @@ export function MaskEditorModal() {
 
   const displayCanvasRef = useRef(null);
   const maskCanvasRef = useRef(null);
+  const tintCanvasRef = useRef(null);
   const baseImageRef = useRef(null);
   const fileInputRef = useRef(null);
   const drawingRef = useRef(false);
@@ -40,27 +44,30 @@ export function MaskEditorModal() {
     const ctx = display.getContext("2d");
     ctx.clearRect(0, 0, display.width, display.height);
     ctx.drawImage(img, 0, 0, display.width, display.height);
+    if (tintCanvasRef.current) {
+      ctx.globalAlpha = TINT_ALPHA;
+      ctx.drawImage(tintCanvasRef.current, 0, 0, display.width, display.height);
+      ctx.globalAlpha = 1;
+    }
+  };
 
-    // Tint white mask pixels with a translucent red overlay for clear visibility.
-    const overlay = document.createElement("canvas");
-    overlay.width = display.width;
-    overlay.height = display.height;
-    const octx = overlay.getContext("2d");
-    octx.drawImage(mask, 0, 0, display.width, display.height);
-    const imgData = octx.getImageData(0, 0, overlay.width, overlay.height);
-    const data = imgData.data;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i] > 127) {
-        data[i] = 239;
-        data[i + 1] = 68;
-        data[i + 2] = 68;
-        data[i + 3] = 145;
-      } else {
-        data[i + 3] = 0;
+  const rebuildTint = () => {
+    const mask = maskCanvasRef.current;
+    const tint = tintCanvasRef.current;
+    if (!mask || !tint) return;
+    const maskData = mask.getContext("2d").getImageData(0, 0, mask.width, mask.height).data;
+    const tctx = tint.getContext("2d");
+    const tintData = tctx.createImageData(tint.width, tint.height);
+    const data = tintData.data;
+    for (let i = 0; i < maskData.length; i += 4) {
+      if (maskData[i] > 127) {
+        data[i] = TINT_RGB[0];
+        data[i + 1] = TINT_RGB[1];
+        data[i + 2] = TINT_RGB[2];
+        data[i + 3] = 255;
       }
     }
-    octx.putImageData(imgData, 0, 0);
-    ctx.drawImage(overlay, 0, 0);
+    tctx.putImageData(tintData, 0, 0);
   };
 
   useEffect(() => {
@@ -87,6 +94,10 @@ export function MaskEditorModal() {
       mctx.fillStyle = "#000000";
       mctx.fillRect(0, 0, w, h);
       maskCanvasRef.current = mask;
+      const tint = document.createElement("canvas");
+      tint.width = w;
+      tint.height = h;
+      tintCanvasRef.current = tint;
 
       if (display) {
         display.width = w;
@@ -98,6 +109,7 @@ export function MaskEditorModal() {
         maskImg.onload = () => {
           if (cancelled) return;
           mctx.drawImage(maskImg, 0, 0, w, h);
+          rebuildTint();
           setHasStrokes(true);
           renderComposite();
         };
@@ -131,18 +143,25 @@ export function MaskEditorModal() {
 
   const paintSegment = (from, to) => {
     const mask = maskCanvasRef.current;
-    if (!mask) return;
-    const mctx = mask.getContext("2d");
+    const tint = tintCanvasRef.current;
+    if (!mask || !tint) return;
     const scale = Math.max(mask.width, mask.height) / 1024;
-    mctx.strokeStyle = tool === "brush" ? "#ffffff" : "#000000";
-    mctx.fillStyle = tool === "brush" ? "#ffffff" : "#000000";
-    mctx.lineWidth = brushSize * Math.max(0.5, scale);
-    mctx.lineCap = "round";
-    mctx.lineJoin = "round";
-    mctx.beginPath();
-    mctx.moveTo(from.x, from.y);
-    mctx.lineTo(to.x, to.y);
-    mctx.stroke();
+    const width = brushSize * Math.max(0.5, scale);
+    const stroke = (ctx, color, operation) => {
+      ctx.globalCompositeOperation = operation;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+      ctx.globalCompositeOperation = "source-over";
+    };
+    const brush = tool === "brush";
+    stroke(mask.getContext("2d"), brush ? "#ffffff" : "#000000", "source-over");
+    stroke(tint.getContext("2d"), `rgb(${TINT_RGB.join(",")})`, brush ? "source-over" : "destination-out");
     setHasStrokes(true);
     renderComposite();
   };
@@ -175,6 +194,7 @@ export function MaskEditorModal() {
     const mctx = mask.getContext("2d");
     mctx.fillStyle = "#000000";
     mctx.fillRect(0, 0, mask.width, mask.height);
+    tintCanvasRef.current?.getContext("2d").clearRect(0, 0, mask.width, mask.height);
     setHasStrokes(false);
     renderComposite();
   };
@@ -202,6 +222,7 @@ export function MaskEditorModal() {
           data[i + 3] = 255;
         }
         mctx.putImageData(imgData, 0, 0);
+        rebuildTint();
         setHasStrokes(true);
         renderComposite();
       };

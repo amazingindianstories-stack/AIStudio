@@ -325,7 +325,7 @@ def prepare_image(item, body, identifier, user_id):
     submission_input = item.get('submissionInput')
     if isinstance(submission_input, dict) and isinstance(submission_input.get('maskEdit'), dict):
         mask_edit = submission_input['maskEdit']
-        saved_pair = save_reference_images([mask_edit['baseImage'], mask_edit['mask']], identifier)
+        saved_pair = save_reference_images([mask_edit['baseImage'], mask_edit['mask']], f'{identifier}-mask')
         prepared['submissionInput'] = {**submission_input, 'maskEdit': {'baseImage': saved_pair[0], 'mask': saved_pair[1]}}
     return prepared
 

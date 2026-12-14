@@ -503,10 +503,15 @@ async function uploadDraftBinaryReferences(state) {
     { value: state.lastFrame, label: "last-frame" },
     { value: state.continuationFrame, label: "continuation-frame" },
   ];
-  const uploaded = await uploadInlineReferences([...references, ...frames], uploadOne);
-  const [firstFrame, lastFrame, continuationFrame] = uploaded.slice(references.length);
+  const sendsMask = Boolean(state.mode === "image" && state.imageMask && supportsMaskEditing(state.model));
+  const mask = sendsMask
+    ? [{ value: state.imageMask.baseImage, label: "mask-base" }, { value: state.imageMask.mask, label: "mask" }]
+    : [];
+  const uploaded = await uploadInlineReferences([...references, ...frames, ...mask], uploadOne);
+  const [firstFrame, lastFrame, continuationFrame, baseImage, maskImage] = uploaded.slice(references.length);
   return { referenceImages: uploaded.slice(0, references.length), referenceIds: referenceIdsFor(state),
-    firstFrame, lastFrame, continuationFrame };
+    firstFrame, lastFrame, continuationFrame,
+    ...(sendsMask ? { imageMask: { ...state.imageMask, baseImage, mask: maskImage } } : {}) };
 }
 
 export const CLEAR_SELECTION_PATCH = {
@@ -807,9 +812,9 @@ export const useStore = create((set, get) => ({
     bitrateMode: bitrateMode === "standard" ? "standard" : "high",
   }),
   setImageQuality: (imageQuality) => set((s) => ({ imageQuality: imageQualityFor(s.model, imageQuality) })),
-  setImageLayers: (patch) => set((s) => ({ imageLayers: { ...s.imageLayers, ...patch }, ...(patch.enabled ? { imageTask: null } : {}) })),
-  setImageTask: (imageTask) => set((s) => ({ imageTask, ...(imageTask ? { imageLayers: { ...s.imageLayers, enabled: false } } : {}) })),
-  setImageMask: (imageMask) => set({ imageMask }),
+  setImageLayers: (patch) => set((s) => ({ imageLayers: { ...s.imageLayers, ...patch }, ...(patch.enabled ? { imageTask: null, imageMask: null } : {}) })),
+  setImageTask: (imageTask) => set((s) => ({ imageTask, ...(imageTask ? { imageLayers: { ...s.imageLayers, enabled: false }, imageMask: null } : {}) })),
+  setImageMask: (imageMask) => set((s) => ({ imageMask, ...(imageMask ? { imageTask: null, imageLayers: { ...s.imageLayers, enabled: false } } : {}) })),
   openMaskEditor: (maskEditorTarget) => set({ maskEditorTarget }),
   closeMaskEditor: () => set({ maskEditorTarget: null }),
   setImageBackground: (imageBackground) => set((s) => ({ imageBackground: imageBackgroundFor(s.model, imageBackground) })),

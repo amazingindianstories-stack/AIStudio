@@ -94,6 +94,10 @@ def resolve_submission_references(body, actor_id):
             continue
         value = result[field]
         result[field] = [resolve(ref, allowed) for ref in value] if isinstance(value, list) else resolve(value, allowed)
+    mask = result.get('imageMask')
+    if isinstance(mask, dict):
+        result['imageMask'] = {**mask, **{name: resolve(mask[name], purposes['referenceImages'])
+                                          for name in ('baseImage', 'mask') if name in mask}}
     return result
 
 

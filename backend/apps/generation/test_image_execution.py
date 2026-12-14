@@ -214,6 +214,32 @@ class ImageExecutionTests(TestCase):
         self.assertEqual([self.storage.read(key) for key in keys].count(b'layer-one'), 1)
         self.assertEqual(len(keys), 2)
 
+    def test_nano_banana_3_layers_bill_only_returned_images(self):
+        from apps.admin_dashboard.default_pricing import DEFAULT_PRICING
+        self.item.model, self.item.resolution, self.item.cost_cents = 'Nano Banana 3', '1K', 16
+        self.item.submission_input = {'layers': {'maxImages': 4}}
+        self.deps.pricing = DEFAULT_PRICING
+        result = self.execute()
+        self.assertNotIn('layers', result)
+        self.assertEqual(result['cost_cents'], 4)
+        encoded = base64.b64encode(png()).decode()
+        self.deps.gemini_generate.return_value = {'mimeType': 'image/png', 'base64': encoded,
+            'layers': [{'base64': encoded, 'mimeType': 'image/png', 'zIndex': 0}, {'base64': encoded, 'mimeType': 'image/png', 'zIndex': 1}]}
+        result = self.execute()
+        self.assertEqual((len(result['layers']), result['cost_cents']), (2, 12))
+
+    def test_nano_banana_3_svg_layer_is_stored_as_svg_beside_raster_master(self):
+        self.item.model = 'Nano Banana 3'
+        self.item.submission_input = {'task': 'SVG_LAYERING'}
+        svg = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+        self.deps.gemini_generate.return_value = {**self.deps.gemini_generate.return_value, 'svgBase64': base64.b64encode(svg).decode()}
+        result = self.execute()
+        self.assertEqual(self.stored(), png())
+        (layer,) = result['layers']
+        self.assertEqual((layer['mimeType'], layer['label']), ('image/svg+xml', 'Editable SVG'))
+        (key,) = [key for key in self.adapter.objects if key.startswith('generations/fixture/layers/')]
+        self.assertEqual(self.adapter.objects[key], (svg, 'image/svg+xml'))
+
     def test_single_image_result_has_no_layers_field(self):
         self.item.model = 'Seedream 5.5'
         self.deps.seedream_resolve = Mock(return_value={'prompt':'x','references':[]})

@@ -616,6 +616,12 @@ class ProviderAdapterTests(SimpleTestCase):
         }, transport=svg_transport, env={'GOOGLE_API_KEY': 'key'})
         self.assertEqual(svg_res['base64'], 'UE5H')
         self.assertEqual(svg_res['svgBase64'], 'U1ZH')
+        svg_only = ScriptedTransport(result({'candidates': [{'content': {'parts': [
+            {'inlineData': {'mimeType': 'image/svg+xml', 'data': 'U1ZH'}}]}}]}))
+        with self.assertRaisesRegex(ProviderError, 'no raster preview'):
+            gemini.generate_image({'modelDisplay': 'Nano Banana 3', 'task': 'SVG_LAYERING',
+                                   'assembled': {'groups': [], 'instruction': 'Event poster'}},
+                                  transport=svg_only, env={'GOOGLE_API_KEY': 'key'})
 
         # Raster layer decomposition: background transparent + extracts multiple layers.
         layer_transport = ScriptedTransport(result({

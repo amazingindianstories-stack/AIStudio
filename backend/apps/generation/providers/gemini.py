@@ -165,9 +165,12 @@ def generate_image(input, *, transport=None, env=None, signal=None):
     if input.get('task') == 'SVG_LAYERING':
         svg = next((img for img in images if 'svg' in (img.get('mimeType') or '').lower()), None)
         raster = next((img for img in reversed(images) if 'svg' not in (img.get('mimeType') or '').lower()), None)
-        primary = raster or svg
-        return {'base64': primary['data'], 'mimeType': primary.get('mimeType') or 'image/png',
-                **({'svgBase64': svg['data']} if svg and raster else {}),
+        if raster is None:
+            # A 200 is billed; never re-submit it automatically.
+            raise ProviderError('Gemini SVG_LAYERING returned no raster preview image.',
+                                provider_response=no_image_record(result, candidate))
+        return {'base64': raster['data'], 'mimeType': raster.get('mimeType') or 'image/png',
+                **({'svgBase64': svg['data']} if svg else {}),
                 'responseBytes': len(response.body)}
     if input.get('layers') and len(images) > 1:
         base, extra = images[0], images[1:]

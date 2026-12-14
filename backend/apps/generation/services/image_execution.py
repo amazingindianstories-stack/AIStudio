@@ -356,16 +356,16 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                 layer_items = [{'content': base64.b64decode(layer['base64'], validate=True), 'zIndex': layer.get('zIndex', idx)}
                                for idx, layer in enumerate(result['layers'])]
                 layers = store_layers(deps, identifier, layer_items, signal)
-                if layers_opt:
-                    pricing = deps.pricing if deps.pricing is not None else deps.read_pricing()
-                    cost = compute_cost({'model': model, 'resolution': size, 'submissionInput': {'layers': layers_opt},
-                                         'outputImages': 1 + len(layers)}, pricing)
-        if env.get('POST_CRISPEN') == '1' and 'svg' not in mime:
+            if layers_opt:
+                pricing = deps.pricing if deps.pricing is not None else deps.read_pricing()
+                cost = compute_cost({'model': model, 'resolution': size, 'hasReferenceImage': bool(references),
+                                     'submissionInput': {'layers': layers_opt},
+                                     'outputImages': 1 + len(layers or [])}, pricing, at=job_time(item))
+        if env.get('POST_CRISPEN') == '1':
             signal.check()
             sharpened = deps.crispen(mime, encoded)
             encoded, mime = sharpened['data'], sharpened['mimeType']
-        ext = 'svg' if 'svg' in mime else 'jpg' if 'jpeg' in mime else 'png'
-        saved = save(base64.b64decode(encoded, validate=True), ext)
+        saved = save(base64.b64decode(encoded, validate=True), 'jpg' if 'jpeg' in mime else 'png')
         gemini_logger.info(json.dumps({'event': 'gemini_image_finished', 'version': 1, 'generationId': identifier, 'model': model,
             'imageSize': size, 'aspectRatio': ratio, 'responseBytes': responses, 'width': saved.get('width'),
             'height': saved.get('height')}))
