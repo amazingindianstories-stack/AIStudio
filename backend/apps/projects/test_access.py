@@ -139,6 +139,25 @@ class ProjectAccessTests(TransactionTestCase):
         self.assertEqual(len(hidden['missing']), len(missing['missing']))
         self.assertEqual(self.client.get(f'/api/canvas-boards/{board.id}').status_code, 404)
 
+    def test_result_details_load_only_from_the_scoped_single_item_detail_read(self):
+        details = {'generatedText': 'A caption', 'thoughtSummaries': ['Plan'], 'searchEntryPoint': '<div>chips</div>',
+                   'groundingSources': [{'chunkIndex': 0, 'url': 'https://example.org/', 'title': 'Example', 'type': 'web'}],
+                   'groundingSupports': [{'text': 'A caption', 'sourceIndices': [0]}],
+                   'additionalImages': [{'url': '/api/media/generations/extra.png', 'width': 1, 'height': 1}]}
+        _, shared, _ = self.seed(self.open)
+        _, hidden, _ = self.seed(self.make('admin'))
+        Generation.objects.filter(pk__in=[shared.id, hidden.id]).update(provider_usage=details)
+        self.as_user(self.outsider)
+        listed = [row for row in self.client.get('/api/history').json()['items'] if row['id'] == str(shared.id)]
+        by_id = self.client.get(f'/api/history?ids={shared.id}').json()['items']
+        self.assertEqual((len(listed), len(by_id)), (1, 1))
+        for item in (*listed, *by_id):
+            self.assertFalse(set(details) & set(item))
+        detail = self.client.get(f'/api/history?ids={shared.id}&detail=1').json()['items'][0]
+        self.assertEqual({key: detail.get(key) for key in details}, details)
+        self.assertEqual(self.client.get(f'/api/history?ids={hidden.id}&detail=1').json()['items'], [])
+        self.assertEqual(self.client.get(f'/api/history?ids={shared.id},{hidden.id}&detail=1').status_code, 400)
+
     def assert_hidden(self, user, project, folder, generation, board):
         self.assertNotIn(project.name, self.listed(user))
         self.as_user(user)

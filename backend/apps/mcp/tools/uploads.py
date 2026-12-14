@@ -29,6 +29,7 @@ from django.conf import settings
 from apps.integrations.dns import MediaDNSCapacityError
 from apps.integrations.errors import MediaTooLargeError
 from apps.integrations.remote import SafeMediaFetcher, UnsafeMediaURL
+from apps.generation.providers.gemini_options import REFERENCE_FILE_TYPES
 from apps.media import uploads
 from apps.media.models import UploadSession
 from apps.media.storage import FileSystemAdapter, get_storage
@@ -38,8 +39,8 @@ from ..registry import ToolResult, obj, register
 from ..runtime import db
 
 MB = 1024 * 1024
-KINDS = {'image-reference': 'image', 'audio-reference': 'audio', 'video-reference': 'video'}
-IMPORT_BYTES = {'image-reference': 30 * MB, 'audio-reference': 15 * MB, 'video-reference': 200 * MB}
+KINDS = {'image-reference': 'image', 'audio-reference': 'audio', 'video-reference': 'video', 'document-reference': 'document'}
+IMPORT_BYTES = {'image-reference': 30 * MB, 'audio-reference': 15 * MB, 'video-reference': 200 * MB, 'document-reference': 50 * MB}
 INLINE_BYTES = 2621440                          # 2.5 MB decoded keeps the request under Vercel's 4.5 MB body limit
 IMPORT_SECONDS = 45                             # the whole fetch; the call still answers inside the gateway's 55 s wait
 IMPORT_REDIRECTS = 3
@@ -48,12 +49,13 @@ ALIASES = {'image/jpg': 'image/jpeg', 'image/pjpeg': 'image/jpeg', 'image/x-png'
 USABLE = {'image': ['generate_image.referenceIds', 'generate_video.referenceImageIds', 'generate_video.firstFrameId',
                     'generate_video.lastFrameId'],
           'audio': ['generate_video.referenceAudioIds'],
-          'video': ['generate_video.referenceVideoIds']}
+          'video': ['generate_video.referenceVideoIds', 'generate_image.videoReferenceIds'],
+          'document': ['generate_image.documentReferenceIds']}
 DATA_URL = re.compile(r'^data:([^;,]+)?(?:;[^,]*)?;base64,', re.I)
 
 STRING, INTEGER = {'type': 'string'}, {'type': 'integer'}
 REFERENCE_SCHEMA = results.obj({
-    'id': results.UUID, 'kind': {'enum': ['image', 'audio', 'video']}, 'contentType': STRING, 'bytes': INTEGER,
+    'id': results.UUID, 'kind': {'enum': ['image', 'audio', 'video', 'document']}, 'contentType': STRING, 'bytes': INTEGER,
     'filename': STRING, 'sha256': results.nullable(STRING), 'state': {'enum': ['ready', 'uploading']},
     'usableIn': {'type': 'array', 'items': STRING}})
 UPLOAD_SCHEMA = results.obj({
@@ -81,11 +83,11 @@ def purpose_of(content_type):
     mime = content_type.split(';', 1)[0].strip().lower() if isinstance(content_type, str) else ''
     mime = ALIASES.get(mime, mime)
     for purpose in KINDS:
-        if re.fullmatch(uploads.PURPOSES[purpose][1], mime):
+        if re.fullmatch(uploads.PURPOSES[purpose][1], mime) and (purpose != 'document-reference' or mime in REFERENCE_FILE_TYPES):
             return purpose, mime
-    raise Unsupported(f'Type "{mime or "unknown"}" is not an image, audio or video type Veevee takes as a reference '
+    raise Unsupported(f'Type "{mime or "unknown"}" is not an image, audio, video or document type Veevee takes as a reference '
                       f'(accepted: image/(jpeg|png|webp|tiff|gif|heic|heif|avif|bmp), audio/(mpeg|mp3|wav|x-wav|wave|ogg|webm|'
-                      f'mp4|x-m4a|aac|flac), video/(mp4|quicktime|x-m4v|webm)).')
+                      f'mp4|x-m4a|aac|flac), video/(mp4|quicktime|x-m4v|webm), application/pdf, text/plain).')
 
 
 def megabytes(size):

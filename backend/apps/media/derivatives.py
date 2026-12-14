@@ -45,6 +45,8 @@ _INFLIGHT = set()
 
 logger = logging.getLogger(__name__)
 
+# libwebp rejects any side above 16383, so bound height as well as width (tall NB3 8K 1:8 images).
+WEBP_MAX_DIMENSION = 16383
 _TIER_QUALITY = {256: 72, 512: 75, 1280: 78}
 
 
@@ -93,11 +95,11 @@ def encode_tiers_from_file(path, widths=THUMB_WIDTHS):
     max_w = ordered[0]
     # Shrink-on-load / sequential streaming keeps RSS flat even on 50+ MB PNGs;
     # materialize only the small downscaled image once so every smaller tier reuses it.
-    current = pyvips.Image.thumbnail(str(path), max_w, height=10_000_000, size='down').copy_memory()
+    current = pyvips.Image.thumbnail(str(path), max_w, height=WEBP_MAX_DIMENSION, size='down').copy_memory()
     results = {}
     for target in ordered:
         if current.width > target:
-            current = current.thumbnail_image(target, height=10_000_000, size='down')
+            current = current.thumbnail_image(target, height=WEBP_MAX_DIMENSION, size='down')
         results[target] = bytes(current.write_to_buffer('.webp', Q=_quality_for(target), effort=2))
     return results
 
@@ -111,11 +113,11 @@ def encode_tiers_from_bytes(data, widths=THUMB_WIDTHS):
     if not 0 < header.width * header.height <= MAX_PIXELS:
         raise ValueError('Display derivative pixel bound')
     ordered = sorted(set(widths), reverse=True)
-    current = pyvips.Image.thumbnail_buffer(data, ordered[0], height=10_000_000, size='down').copy_memory()
+    current = pyvips.Image.thumbnail_buffer(data, ordered[0], height=WEBP_MAX_DIMENSION, size='down').copy_memory()
     results = {}
     for target in ordered:
         if current.width > target:
-            current = current.thumbnail_image(target, height=10_000_000, size='down')
+            current = current.thumbnail_image(target, height=WEBP_MAX_DIMENSION, size='down')
         results[target] = bytes(current.write_to_buffer('.webp', Q=_quality_for(target), effort=2))
     return results
 

@@ -47,7 +47,7 @@ def quote_for(contract,config):
    require(provider in ('gemini','seedream'),'Only configured Gemini or Seedream image providers authorized')
    # Each Gemini image model is pinned to its own generateContent endpoint (registry model code).
    from apps.generation.providers import gemini
-   endpoint=gemini.endpoint(contract['model']) if provider=='gemini' else 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
+   endpoint=gemini.endpoint(contract['model'], streaming=contract.get('resolution')=='8K') if provider=='gemini' else 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
    return {'maximum_cents':0,'pricing_status':'UNLIMITED_NEW_JOB_REGISTRATION_NOT_PRICE_GATE','allowed_paid_endpoints':[endpoint],'provider_payload_allowed_values':{}}
   if contract['kind']=='video' and provider=='omnihuman':
    return omnihuman_quote(contract)

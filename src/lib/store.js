@@ -14,7 +14,7 @@ import { create } from "zustand";
 import { installOperationTracking } from "./operation-state";
 import { snapshotScope, composerMetadata, metadataToDraft, saveComposerSnapshot, loadComposerSnapshot } from "./composer-snapshots";
 import { newReferenceId, referenceIdsFor, referencePermutation } from "./reference-order";
-import { composerModel, getModelDefinition, isModelAvailable, isProviderModel } from "./model-registry";
+import { capability, composerModel, getModelDefinition, isModelAvailable, isProviderModel } from "./model-registry";
 
 import {
   DEFAULTS,
@@ -540,6 +540,13 @@ export const useStore = create((set, get) => ({
   bitrateMode: "high",
   // GPT Image 2.5 only (config.imageQualitiesForModel); setModel clamps both
   // and generate omits them for any other model.
+  imageReferenceFiles: [],
+  setImageReferenceFiles: (imageReferenceFiles) => set({ imageReferenceFiles: Array.isArray(imageReferenceFiles) ? imageReferenceFiles.filter((ref) => typeof ref === "string" && ref.startsWith("/api/media/uploads/")) : [] }),
+  imageGenerationOptions: {},
+  setImageGenerationOptions: (patch) => set((s) => ({ imageGenerationOptions: {
+    ...s.imageGenerationOptions, ...patch,
+    ...(Object.hasOwn(patch, "format") && patch.format !== "jpeg" ? { compressionQuality: undefined } : {}),
+  } })),
   imageQuality: DEFAULT_IMAGE_QUALITY,
   imageBackground: DEFAULT_IMAGE_BACKGROUND,
   imageLayers: { enabled: false, maxImages: 30, textRecognition: false },
@@ -794,7 +801,7 @@ export const useStore = create((set, get) => ({
       const retainsFrames = supportsFirstLastFrame(model) || supportsFirstFrameContinuation(model);
       const frames = retainsFrames ? {} : { firstFrame: null, lastFrame: null, continuationFrame: null, firstFrameMode: false };
       const imageQuality = imageQualityFor(model, s.imageQuality);
-      const imageBackground = imageBackgroundFor(model, s.imageBackground);
+      const imageBackground = capability(model, "generationControls", null) && model !== s.model ? "auto" : imageBackgroundFor(model, s.imageBackground);
       return { model, duration, resolution, aspectRatio, generateAudio, draftMode, bitrateMode, imageQuality, imageBackground, referenceVideos, videoTaskMode, ...frames };
     }),
   setAspectRatio: (aspectRatio) => set({ aspectRatio }),
@@ -827,7 +834,11 @@ export const useStore = create((set, get) => ({
     get().setImageMask(imageMask);
   },
   closeMaskEditor: () => set({ maskEditorTarget: null }),
-  setImageBackground: (imageBackground) => set((s) => ({ imageBackground: imageBackgroundFor(s.model, imageBackground) })),
+  setImageBackground: (imageBackground) => set((s) => ({
+    imageBackground: imageBackgroundFor(s.model, imageBackground),
+    ...(imageBackground === "transparent" && capability(s.model, "generationControls", null)
+      ? { imageGenerationOptions: { ...s.imageGenerationOptions, format: "png", compressionQuality: undefined } } : {}),
+  })),
   setAgentModel: (model) => set((s) => {
     const agent = agentModel(model) ? model : DEFAULT_AGENT_MODEL;
     return { agentModel: agent, agentThinking: agentThinkingFor(agent, s.agentThinking) };
@@ -1346,6 +1357,8 @@ export const useStore = create((set, get) => ({
       ...(s.mode === "image" && (imageQualitiesForModel(s.model).length || imageBackgroundsForModel(s.model).length)
         ? { imageQuality: s.imageQuality, imageBackground: s.imageBackground }
         : {}),
+      ...(s.mode === "image" && capability(s.model, "generationControls", null)
+        ? { imageGenerationOptions: s.imageGenerationOptions, imageReferenceFiles: s.imageReferenceFiles } : {}),
       // Layer decomposition always returns transparent layers, so it never sends a background.
       ...(s.mode === "image" && imageLayersRequest(s.model, s.imageLayers)
         ? { imageLayers: imageLayersRequest(s.model, s.imageLayers), imageBackground: undefined }
@@ -2116,6 +2129,8 @@ export const useStore = create((set, get) => ({
       draftMode: item.draftMode === true && supportsDraftMode(item.model),
       bitrateMode:
         supportsBitrateMode(item.model) && item.bitrateMode === "standard" ? "standard" : "high",
+      imageReferenceFiles: item.imageReferenceFiles || [],
+      imageGenerationOptions: item.imageGenerationOptions || {},
       imageQuality: imageQualityFor(composerModel(item.model), item.imageQuality),
       imageBackground: imageBackgroundFor(composerModel(item.model), item.imageBackground),
       imageLayers: item.imageLayers
@@ -3315,7 +3330,9 @@ export function restoreComposerDraft() {
         patch.bitrateMode = supportsBitrateMode(effModel) ? d.bitrateMode : "high";
       }
       patch.imageQuality = imageQualityFor(effModel, d.imageQuality);
-      patch.imageBackground = imageBackgroundFor(effModel, d.imageBackground);
+      patch.imageBackground = imageBackgroundFor(effModel, capability(effModel, "generationControls", null) && !d.imageGenerationOptions ? undefined : d.imageBackground);
+      patch.imageGenerationOptions = d.imageGenerationOptions && typeof d.imageGenerationOptions === "object" && !Array.isArray(d.imageGenerationOptions) ? d.imageGenerationOptions : {};
+      patch.imageReferenceFiles = Array.isArray(d.imageReferenceFiles) ? d.imageReferenceFiles.filter((ref) => typeof ref === "string" && ref.startsWith("/api/media/uploads/")) : [];
       if (agentModel(d.agentModel)) patch.agentModel = d.agentModel;
       patch.agentThinking = agentThinkingFor(patch.agentModel ?? DEFAULT_AGENT_MODEL, d.agentThinking);
       if (["project", "history", "favorites"].includes(d.rightTab)) {
@@ -3506,6 +3523,8 @@ if (typeof window !== "undefined") {
       s.draftMode !== prev.draftMode ||
       s.bitrateMode !== prev.bitrateMode ||
       s.imageQuality !== prev.imageQuality ||
+      s.imageReferenceFiles !== prev.imageReferenceFiles ||
+      s.imageGenerationOptions !== prev.imageGenerationOptions ||
       s.imageBackground !== prev.imageBackground ||
       s.agentModel !== prev.agentModel ||
       s.agentThinking !== prev.agentThinking ||
@@ -3530,6 +3549,8 @@ if (typeof window !== "undefined") {
             bitrateMode: s.bitrateMode,
             imageQuality: s.imageQuality,
             imageBackground: s.imageBackground,
+            imageGenerationOptions: s.imageGenerationOptions,
+            imageReferenceFiles: s.imageReferenceFiles,
             agentModel: s.agentModel,
             agentThinking: s.agentThinking,
             audioDefault: true,

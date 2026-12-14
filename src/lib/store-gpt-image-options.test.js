@@ -168,3 +168,12 @@ test("switching between 2.5 and 2.6 keeps the ratio, resolution tier and image o
       assert.equal(state.imageBackground, "transparent");
     }
   }));
+
+
+test("advanced options travel with image requests only for models advertising generation controls", async () => {
+  const options = { dimensions: { width: 1920, height: 1080 }, thinkingLevel: "HIGH", search: "webAndImage" };
+  const body = await sentBody({ mode: "image", model: "Nano Banana 3", resolution: "8K", imageGenerationOptions: options });
+  assert.deepEqual(body.imageGenerationOptions, options);
+  const legacy = await sentBody({ mode: "image", model: "Nano Banana Pro", imageGenerationOptions: options });
+  assert.equal("imageGenerationOptions" in legacy, false);
+});

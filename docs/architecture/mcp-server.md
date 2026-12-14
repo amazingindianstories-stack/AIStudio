@@ -100,7 +100,7 @@ Scopes come from `agent-access.md`. Each tool declares its scope, schemas and an
 | | `upscale_media` | Every Magnific image and video model, from a finished generation or the caller's own upload |
 | | `finalize_draft` | Seedance 2.5 draft to its 1080p final (or explicit 4k) |
 | | `cancel_generation` | Owner or admin; destructive |
-| | `upload_reference` | Image, audio or video references; returns an id the generate tools accept |
+| | `upload_reference` | Image, audio, video or PDF/plain-text document references; returns an id the generate tools accept |
 | `veevee.organize` | `set_favorite`, `create_folder`, `rename_folder`, `move_folder` | Folder engine and history writes with optimistic versions (`expectedVersion` is required over MCP) |
 | | `move_to_folder` | Admin role only, as on the web |
 | | `export_zip` | Owner-only ZIP through the export services; frozen manifest filenames |
@@ -166,7 +166,7 @@ Vercel's body limit) or `{contentType, byteSize}` for a signed upload URL that a
 `{uploadId}`. All three go through `apps/media/uploads.py` sessions, so sniffing, hashing, quotas and owner checks
 match browser uploads; through MCP an upload is usable only by its owner. URL imports use
 `apps/integrations/remote.py`: pinned public DNS, no private, reserved or IPv4-embedding IPv6 addresses, at most 3
-redirects each re-checked, 30 MB image, 15 MB audio and 200 MB video, and a 45 s deadline (under the gateway's
+redirects each re-checked, 30 MB image, 15 MB audio, 200 MB video and 50 MB document, and a 45 s deadline (under the gateway's
 55 s). Uploads also count against the `uploads` rate (120 an hour per token).
 
 ## Results and errors

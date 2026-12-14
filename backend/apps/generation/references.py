@@ -39,7 +39,7 @@ def resolve_submission_references(body, actor_id):
     from apps.media.models import UploadSession
     from apps.media.uploads import resolve_ready_upload
     from django.conf import settings
-    purposes = {'referenceImages': ('image-reference', 'portrait', 'material', 'canvas'),
+    purposes = {'imageReferenceFiles': ('document-reference', 'video-reference'), 'referenceImages': ('image-reference', 'portrait', 'material', 'canvas'),
         'image': ('image-reference', 'portrait', 'material', 'canvas'),
         'referenceVideos': ('video-reference', 'portrait'), 'referenceAudios': ('audio-reference',),
         'video': ('video-reference',),

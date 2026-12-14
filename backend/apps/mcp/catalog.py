@@ -124,6 +124,12 @@ def inputs(model):
     found = {'aspectRatio': {'enum': capabilities.get('aspectRatios') or [], 'default': chosen['aspectRatio']},
              'resolution': {'enum': capabilities.get('resolutions') or [], 'default': chosen['resolution']},
              'seed': bool(capabilities.get('seed')), 'maxReferenceImages': capabilities.get('maxReferenceImages', 0)}
+    if capabilities.get('generationControls'):
+        found['imageGenerationOptions'] = capabilities['generationControls']
+        found['imageBackground'] = {'enum': capabilities.get('backgrounds', [])}
+    if capabilities.get('multimodalImageInputs'):
+        found['maxReferenceVideos'] = 10
+        found['documentReferences'] = ['application/pdf', 'text/plain']
     if model['kind'] == 'video':
         bounds = capabilities.get('durationRange')
         found['durationSeconds'] = {'enum': capabilities.get('durations') or [], 'default': chosen['durationSeconds'],

@@ -396,6 +396,42 @@ class EnqueueContractTests(TransactionTestCase):
             self.assertEqual(self.post('image',{'prompt':'abc'}).status_code,500)
         self.assertEqual(Generation.objects.count(),before)
 
+    def test_nb3_document_references_require_ready_owned_uploads(self):
+        from django.utils import timezone
+        from datetime import timedelta
+        from apps.media.models import UploadSession
+        self.cookie()
+        row = UploadSession.objects.create(actor_id=session_fixtures.UID, key='uploads/document-reference/fixture.pdf',
+            purpose='document-reference', content_type='application/pdf', byte_size=100, state='ready',
+            finalized_at=timezone.now(), expires_at=timezone.now() + timedelta(hours=1))
+        response = self.post('image', {'model': 'Nano Banana 3', 'prompt': 'Illustrate this document',
+            'imageReferenceFiles': [{'referenceId': str(row.id)}]})
+        self.assertEqual(response.status_code, 200, response.content)
+        stored = Generation.objects.get(pk=response.json()['id'])
+        self.assertEqual(stored.submission_input['generationReferenceFiles'], ['/api/media/' + row.key])
+        row.state, row.finalized_at = 'uploading', None
+        row.save(update_fields=['state', 'finalized_at'])
+        response = self.post('image', {'model': 'Nano Banana 3', 'prompt': 'Illustrate this document',
+            'imageReferenceFiles': [{'referenceId': str(row.id)}]})
+        self.assertEqual(response.status_code, 409)
+
+    def test_nb3_options_are_validated_priced_and_stored_through_http(self):
+        self.cookie()
+        options = {'dimensions': {'width': 1920, 'height': 1080}, 'thinkingLevel': 'HIGH', 'search': 'web'}
+        response = self.post('image', {'model': 'Nano Banana 3', 'prompt': 'A glass teapot', 'resolution': '8K',
+                                      'imageBackground': 'transparent', 'imageGenerationOptions': options})
+        self.assertEqual(response.status_code, 200, response.content)
+        result = response.json()
+        self.assertEqual(result['imageGenerationOptions'], {**options, 'background': 'transparent'})
+        self.assertEqual(result['costCents'], 7)
+        stored = Generation.objects.get(pk=result['id'])
+        self.assertEqual(stored.submission_input['generationOptions']['dimensions'], options['dimensions'])
+        before = Generation.objects.count()
+        invalid = self.post('image', {'model': 'Nano Banana 3', 'prompt': 'A glass teapot',
+            'imageGenerationOptions': {'dimensions': {'width': 1, 'height': 1}}})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(Generation.objects.count(), before)
+
     def test_nano_banana_2_1_enqueue_stores_model_resolution_seed_and_estimate(self):
         # Default row: 4 estimator cents at 1K, x1.5 at 2K, x3 at 4K; a reference does not change it.
         self.cookie()

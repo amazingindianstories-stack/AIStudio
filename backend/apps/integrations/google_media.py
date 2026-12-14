@@ -39,7 +39,7 @@ def vertex_endpoint(url):
     host = parsed.hostname or ''
     return (parsed.scheme == 'https' and not parsed.username and not parsed.password
             and (host == 'aiplatform.googleapis.com' or host.endswith('-aiplatform.googleapis.com'))
-            and '/publishers/google/models/' in parsed.path and parsed.path.endswith(':generateContent'))
+            and '/publishers/google/models/' in parsed.path and parsed.path.endswith((':generateContent', ':streamGenerateContent')))
 
 
 def staging_failed():

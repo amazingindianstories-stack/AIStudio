@@ -32,8 +32,9 @@ def definition(display=None):
     return found
 
 
-def endpoint(display=None, env=None):
-    return google_genai.model_url(definition(display)['providerModelId'], env=env)
+def endpoint(display=None, env=None, *, streaming=False):
+    return google_genai.model_url(definition(display)['providerModelId'],
+                                  method='streamGenerateContent' if streaming else 'generateContent', env=env)
 
 
 def build_parts(assembled, display=None, *, mask_edit=None, task=None, layers=None):
@@ -124,8 +125,25 @@ def build_payload(input, env=None):
     model = definition(input.get('modelDisplay'))
     if type(input.get('seed')) in (int, float) and not (model['providerModelId'] in VERTEX_NO_SEED and google_genai.is_vertex(env)):
         config['seed'] = input['seed']
-    parts = build_parts(input['assembled'], model['name'], mask_edit=mask_edit, task=task, layers=layers)
-    return {'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': config}
+    from .gemini_options import apply_options
+    options = input.get('options') or {}
+    apply_options(config, options)
+    parts = [*(input.get('mediaParts') or []),
+             *build_parts(input['assembled'], model['name'], mask_edit=mask_edit, task=task, layers=layers)]
+    body = {'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': config}
+    if options.get('youtubeUrl'):
+        body['contents'][0]['parts'].insert(0, {'fileData': {'mimeType': 'video/mp4', 'fileUri': options['youtubeUrl']}})
+    if options.get('systemInstruction'):
+        body['systemInstruction'] = {'parts': [{'text': options['systemInstruction']}]}
+    search = options.get('search', 'off')
+    if search != 'off':
+        types = {}
+        if search in ('web', 'webAndImage'):
+            types['webSearch'] = {}
+        if search in ('image', 'webAndImage'):
+            types['imageSearch'] = {}
+        body['tools'] = [{'googleSearch': {'searchTypes': types}}]
+    return body
 
 
 # Rate limit and overload reject the request before any generation, so nothing was billed.
@@ -135,11 +153,15 @@ UNPROCESSED_STATUSES = frozenset({429, 503})
 def generate_image(input, *, transport=None, env=None, signal=None):
     env = os.environ if env is None else env
     credentials = google_genai.auth_headers(env)
-    url = endpoint(input.get('modelDisplay'), env)
+    streaming = input.get('imageSize') == '8K'
+    url = endpoint(input.get('modelDisplay'), env, streaming=streaming)
     body = build_payload(input, env)
     model = definition(input.get('modelDisplay'))['providerModelId']
     transport = transport or HttpTransport(allowed_hosts=[google_genai.host(env, model)],
-        timeout=QUEUE_EXECUTION_DEADLINE_MS // 1000, max_response_bytes=MAX_RESPONSE_BYTES)
+        timeout=QUEUE_EXECUTION_DEADLINE_MS // 1000,
+        # image-generation guide, Stream 8K and large 4K inline responses (2026-12-14): PNG up to 155 MB
+        # before base64 expansion (about 207 MB). Keep the old bound for all existing resolutions.
+        max_response_bytes=256 * 1024 * 1024 if streaming else MAX_RESPONSE_BYTES)
     signal = signal or Cancellation()
     signal.check()
     response = transport.request('POST', url,
@@ -155,6 +177,8 @@ def generate_image(input, *, transport=None, env=None, signal=None):
             error.provider_response['unbilled'] = True
         raise error
     result = response.json()
+    if streaming:
+        result = merge_stream(result)
     candidate = (result.get('candidates') or [{}])[0]
     parts = (candidate.get('content') or {}).get('parts') or []
     images = all_images(parts)
@@ -178,8 +202,22 @@ def generate_image(input, *, transport=None, env=None, signal=None):
                 'layers': [{'base64': img['data'], 'mimeType': img.get('mimeType') or 'image/png', 'zIndex': idx}
                            for idx, img in enumerate(extra)],
                 'responseBytes': len(response.body)}
+    from .gemini_options import grounding_sources, grounding_supports, search_entry_point, wants_text
     image = images[-1]
-    return {'base64': image['data'], 'mimeType': image.get('mimeType') or 'image/png', 'responseBytes': len(response.body)}
+    output = {'base64': image['data'], 'mimeType': image.get('mimeType') or 'image/png', 'responseBytes': len(response.body)}
+    parts = (candidate.get('content') or {}).get('parts') or []
+    answer_images = [part['inlineData'] for part in parts
+                     if isinstance(part.get('inlineData'), dict) and part['inlineData'].get('data') and not part.get('thought')]
+    options = input.get('options') or {}
+    if len(answer_images) > 1:
+        output['images'] = answer_images
+    if wants_text(options):
+        output.update(text='\n'.join(part['text'] for part in parts if isinstance(part.get('text'), str) and not part.get('thought')),
+            thoughtSummaries=[part['text'] for part in parts if isinstance(part.get('text'), str) and part.get('thought')])
+    if options.get('search', 'off') != 'off':
+        output.update(groundingSources=grounding_sources(candidate), groundingSupports=grounding_supports(candidate),
+                      searchEntryPoint=search_entry_point(candidate))
+    return output
 
 
 def all_images(parts):
@@ -213,3 +251,18 @@ def no_image_record(result, candidate):
                                    code=feedback.get('blockReason') or candidate.get('finishReason') or 'NO_CANDIDATES',
                                    message=candidate.get('finishMessage') or feedback.get('blockReasonMessage') or '',
                                    request_id=result.get('responseId') if isinstance(result.get('responseId'), str) else None)
+
+
+def merge_stream(chunks):
+    """REST streamGenerateContent without alt=sse returns a JSON array of GenerateContentResponse."""
+    if not isinstance(chunks, list):
+        raise ProviderError('Gemini streaming response is not an array.')
+    result, candidate, parts = {}, {}, []
+    for chunk in chunks:
+        result.update({key: value for key, value in chunk.items() if key != 'candidates'})
+        incoming = (chunk.get('candidates') or [{}])[0]
+        parts.extend((incoming.get('content') or {}).get('parts') or [])
+        candidate.update({key: value for key, value in incoming.items() if key != 'content'})
+    candidate['content'] = {'parts': parts}
+    result['candidates'] = [candidate]
+    return result

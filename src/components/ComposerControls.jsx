@@ -1,4 +1,5 @@
 "use client";
+import { ImageGenerationSettings } from "./ImageGenerationSettings";
 import { capability } from "@/lib/model-registry";
 
 import {
@@ -64,6 +65,10 @@ const COMPOSER_KEYS = [
   "imageMask",
   "imageQuality",
   "imageTask",
+  "imageGenerationOptions",
+  "imageReferenceFiles",
+  "setImageReferenceFiles",
+  "setImageGenerationOptions",
   "libraryTree",
   "model",
   "openMaskEditor",
@@ -756,6 +761,7 @@ export function ImageOptionsSettings({ s }) {
           onChange={(v) => s.setImageBackground(backgrounds.find((b) => IMAGE_BACKGROUND_LABELS[b] === v))}
         />
       )}
+      <ImageGenerationSettings s={s} />
     </>
   );
 }

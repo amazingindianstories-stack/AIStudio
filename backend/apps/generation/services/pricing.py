@@ -22,6 +22,7 @@ def compute_cost(input, pricing, at=None):
     row = rows.get(definition.get('pricingKey', input['model']))
     if not row:
         return 0
+    options = (input.get('submissionInput') or {}).get('generationOptions', {})
     if row['unit'] == 'per_second':
         duration = input.get('duration') or 0
         factors = capability(input['model'], 'resolutionPriceFactors', None) or {'480p': .44, '720p': 1, '1080p': 2.46}
@@ -35,15 +36,24 @@ def compute_cost(input, pricing, at=None):
             width, height = map(int, image_size(input.get('resolution') or '1K', input.get('aspectRatio') or '1:1', input['model']).split('x'))
             quality = (input.get('submissionInput') or {}).get('quality')
             factor = width * height / (1024 * 1024) * capability(input['model'], 'qualityPriceFactors')[quality or 'high']
+        elif capability(input['model'], 'generationControls', None):
+            dimensions = options.get('dimensions')
+            tier = ('2K' if dimensions['width'] * dimensions['height'] > 1048576 else '1K') if dimensions else input.get('resolution', '1K')
+            # cloud.google.com/model-garden/pricing, Nano Banana [5], read 2026-12-14:
+            # 1120/1680/3780/11340 output image tokens = 4/6/12/35 cents. Preserve existing 1K/2K/4K estimates.
+            factor = {'1K': 1, '2K': 1.5, '4K': 3, '8K': 8.75}.get(tier, 1)
         else:
-            # Nano Banana 3 8K = 11,340 output tokens @ $30/1M = $0.3402 -> 35c (4c * 8.75).
-            factor = {'1K': 1, '1080p': 1, '2K': 1.5, '4K': 3, '8K': 8.75}.get(input.get('resolution'), 1) if capability(input['model'], 'imagePriceScalesWithResolution', True) is not False else 1
+            factor = {'1K': 1, '1080p': 1, '2K': 1.5, '4K': 3}.get(input.get('resolution'), 1) if capability(input['model'], 'imagePriceScalesWithResolution', True) is not False else 1
         cents = row['unitCostCents'] * factor
         layers = (input.get('submissionInput') or {}).get('layers')
         if layers and definition.get('provider') == 'gemini':
             # Google bills each decomposed raster layer as a separate output image (cloud.google.com/vertex-ai/generative-ai/pricing).
             outputs = input.get('outputImages') or layers.get('maxImages') or 1
             cents *= outputs
+    # One query per enabled search type at the '<pricing key> · search' row; Google chooses the actual query count.
+    if options.get('search') in ('web', 'image', 'webAndImage'):
+        search = rows.get(f"{definition.get('pricingKey', input['model'])} · search")
+        cents += (search['unitCostCents'] / 1000 if search else 0) * (2 if options['search'] == 'webAndImage' else 1)
     return math.floor(cents + .5)
 
 
@@ -123,3 +133,4 @@ def kling_units_to_cents(units):
         return None
     value = number(units)
     return math.floor(value * .35 + .5) if math.isfinite(value) and value >= 0 else None
+

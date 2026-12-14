@@ -109,6 +109,8 @@ def image_input(body, user_id):
     model = default(body.get('model'),'Nano Banana Pro')
     refuse_retired(model)
     refuse_unavailable(model, 'image')
+    if (body.get('imageGenerationOptions') or body.get('imageReferenceFiles')) and not capability(model, 'generationControls', None):
+        raise InvalidRequest('This model does not support advanced image generation controls.')
     resolution = body.get('resolution')
     if resolution is None: resolution = '2K' if is_provider_model(body.get('model'),'seedream') else UNDEFINED
     item = dict(kind='image',prompt=trim(body.get('prompt')),model=model,
@@ -116,7 +118,20 @@ def image_input(body, user_id):
         projectId=default(body.get('projectId'),UNDEFINED),folderId=default(body.get('folderId'),UNDEFINED),
         seed=body['seed'] if capability(model,'seed') and integer(body.get('seed')) else UNDEFINED)
     validate_prompt(item['prompt'],user_id)
-    if is_provider_model(model,'openai'):
+    if capability(model, 'generationControls', None):
+        from apps.generation.providers.gemini_options import options_for, reference_files_for
+        try:
+            item['submissionInput'] = {'generationOptions': options_for(model, body)}
+            files = reference_files_for(model, body, user_id)
+            if files:
+                item['submissionInput']['generationReferenceFiles'] = files
+        except ValueError as error:
+            raise InvalidRequest(str(error)) from None
+        if resolution is not None and resolution is not UNDEFINED and resolution not in capability(model, 'resolutions', []):
+            raise InvalidRequest('Unsupported image resolution.')
+        if item['aspectRatio'] not in capability(model, 'aspectRatios', []):
+            raise InvalidRequest('Unsupported image aspect ratio.')
+    elif is_provider_model(model,'openai'):
         item['submissionInput'] = validate_openai_image(item, body)
     elif is_provider_model(model,'gemini'):
         gemini_options = validate_gemini_options(item, body)
@@ -713,7 +728,7 @@ def finish_enqueue(item, prepared, identifier, now, user_id):
     from apps.generation.serialization import generation_item
     public = generation_item(row)
     result.update(filename=public['filename'], priceCents=public['priceCents'])
-    result.update({key: public[key] for key in ('imageQuality', 'imageBackground') if key in public})
+    result.update({key: public[key] for key in ('imageQuality', 'imageBackground', 'imageGenerationOptions', 'imageReferenceFiles') if key in public})
     log_activity(user_id,'generate',{'id':str(identifier),'kind':item['kind'],'model':item['model'],'costCents':prepared['costCents']})
     if warnings:
         result['referenceWarnings'] = warnings

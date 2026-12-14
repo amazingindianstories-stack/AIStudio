@@ -96,9 +96,9 @@ MODEL_REGISTRY = [{'id': 'seedream-5-pro',
                    'maxReferenceImages': 14,
                    'seed': True}},
  # docs.cloud.google.com/gemini/platform/models/guides/gemini-nano-banana-3 (read 2026-12-11, 2026-12-14):
- # 1K/2K/4K output, up to 14 reference images, same generateContent imageConfig as 2.1/Pro. Like 2.1, Vertex rejects
- # seed for it, so the job's seed is not sent there. Also supports hard mask editing (BASE_IMAGE + MASK),
- # direct UPSCALE (2K/4K/8K), SVG_LAYERING, and 3-6 layer raster decomposition.
+ # 1K/2K/4K/8K, up to 14 reference images, advanced generation controls (guide and model reference), hard mask
+ # editing (BASE_IMAGE + MASK), direct UPSCALE (2K/4K/8K), SVG_LAYERING, and 3-6 layer raster decomposition.
+ # Vertex rejects seed; the job's legacy seed remains recorded but is never sent there.
  {'id': 'nano-banana-3',
   'name': 'Nano Banana 3',
   'kind': 'image',
@@ -106,10 +106,22 @@ MODEL_REGISTRY = [{'id': 'seedream-5-pro',
   'providerModelId': 'gemini-nano-banana-3',
   'offered': True,
   'badge': 'NEW',
-  'hint': 'Latest Gemini image · up to 14 references · 1K/2K/4K · mask edit, upscale & layers',
+  'hint': 'Latest Gemini image · up to 14 references · 1K/2K/4K/8K · mask edit, upscale & layers',
   'pricingKey': 'Nano Banana 3',
-  'capabilities': {'aspectRatios': ['1:1', '3:4', '4:3', '4:5', '5:4', '2:3', '3:2', '9:16', '16:9', '21:9'],
-                   'resolutions': ['1K', '2K', '4K'],
+  'capabilities': {'aspectRatios': ['1:1', '3:4', '4:3', '4:5', '5:4', '2:3', '3:2', '9:16', '16:9', '21:9', '1:4', '4:1', '1:8', '8:1'],
+                   'resolutions': ['1K', '2K', '4K', '8K'],
+                   'backgrounds': ['opaque', 'transparent', 'auto'],
+                   'generationControls': {
+                       'dimensions': True, 'automaticAspect': [False, True],
+                       'systemInstruction': True, 'youtubeUrl': True, 'maxOutputTokens': True, 'includeThoughts': [False, True],
+                       'responseMode': ['textAndImage', 'image'],
+                       'thinkingLevel': ['MINIMAL', 'MEDIUM', 'HIGH'],
+                       'search': ['off', 'web', 'image', 'webAndImage'],
+                       'format': ['auto', 'png', 'jpeg'], 'compressionQuality': True,
+                       'personGeneration': ['ALLOW_ALL', 'ALLOW_ADULT', 'ALLOW_NONE'],
+                       'prominentPeople': ['ALLOW_PROMINENT_PEOPLE', 'BLOCK_PROMINENT_PEOPLE'],
+                       'mediaResolution': ['MEDIA_RESOLUTION_LOW', 'MEDIA_RESOLUTION_MEDIUM', 'MEDIA_RESOLUTION_HIGH', 'MEDIA_RESOLUTION_ULTRA_HIGH']},
+                   'multimodalImageInputs': True,
                    'maxReferenceImages': 14,
                    'maskEditing': True,
                    'upscaleResolutions': ['2K', '4K', '8K'],

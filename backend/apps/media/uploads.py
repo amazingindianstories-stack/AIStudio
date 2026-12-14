@@ -20,7 +20,8 @@ PURPOSES = {
     'canvas': ('uploads/canvas', r'(image/(jpeg|png|webp|tiff|gif|heic|heif|avif|bmp|svg\+xml|vnd\.adobe\.photoshop|x-photoshop)|video/(mp4|quicktime|webm)|audio/(mpeg|wav|ogg|mp4|webm)|application/pdf)$'),
     # Talktrack recordings: the MediaRecorder video and its audio-only twin used for transcription.
     'talktrack': ('uploads/talktrack', r'(video/(webm|mp4)|audio/(webm|mp4|ogg))$'),
-    # Agents tab attachments the agent reads (apps.agents.media); never a generation reference.
+    # Agents tab attachments the agent reads (apps.agents.media); PDF and plain text are also Nano Banana 3 image
+    # generation references (apps.generation.providers.gemini_options.REFERENCE_FILE_TYPES).
     'document-reference': ('uploads/document-reference',
         r'(application/pdf|text/plain|text/markdown|application/vnd\.openxmlformats-officedocument\.wordprocessingml\.document)$'),
 }

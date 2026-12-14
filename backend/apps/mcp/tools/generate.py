@@ -25,15 +25,20 @@ DEFAULT_MODELS = {'image': 'nano-banana-2-1', 'video': 'seedance-25'}
 SEED = {'type': 'integer', 'minimum': 0, 'maximum': 4294967295, 'description': 'Only for models whose inputs list seed.'}
 # MCP argument -> shared request field, for plain values.
 FIELDS = {'image': {'prompt': 'prompt', 'aspectRatio': 'aspectRatio', 'resolution': 'resolution', 'seed': 'seed',
-                    'task': 'imageTask', 'layers': 'imageLayers'},
+                    'task': 'imageTask', 'layers': 'imageLayers',
+                    'imageBackground': 'imageBackground', 'imageGenerationOptions': 'imageGenerationOptions'},
           'video': {'prompt': 'prompt', 'aspectRatio': 'aspectRatio', 'resolution': 'resolution', 'seed': 'seed',
                     'durationSeconds': 'duration', 'generateAudio': 'generateAudio', 'draft': 'draftMode',
                     'bitrateMode': 'bitrateMode', 'mode': 'videoTaskMode'}}
 # MCP reference argument -> (shared request field, generation kind it takes, single value).
-REFERENCES = {'image': {'referenceIds': ('referenceImages', 'image', False)},
+REFERENCES = {'image': {'referenceIds': ('referenceImages', 'image', False),
+                         'documentReferenceIds': ('imageReferenceFiles', 'document', False),
+                         'videoReferenceIds': ('imageReferenceFiles', 'video', False)},
               'video': {'referenceImageIds': ('referenceImages', 'image', False), 'referenceVideoIds': ('referenceVideos', 'video', False),
                         'referenceAudioIds': ('referenceAudios', 'audio', False), 'firstFrameId': ('firstFrame', 'image', True),
                         'lastFrameId': ('lastFrame', 'image', True)}}
+# Reference arguments that take only the caller's uploads, never library generations.
+UPLOAD_ONLY = {'documentReferenceIds', 'videoReferenceIds'}
 LOCATION = {
     'folderId': {'anyOf': [UUID, {'const': GLOBAL}],
                  'description': 'Put the result in this folder (from list_folders); "global" or omitted means the global library, unsorted.'},
@@ -65,6 +70,26 @@ def references(maximum, what):
                            'in the order the prompt refers to them.'}
 
 
+def upload_references(maximum, what):
+    return {'type': 'array', 'items': UUID, 'maxItems': maximum,
+            'description': f'{what} reference ids from upload_reference (library generations are not accepted), '
+                           'in the order the prompt refers to them.'}
+
+
+def generation_options_schema(models):
+    controls = {}
+    for model in models:
+        controls.update(model.get('capabilities', {}).get('generationControls') or {})
+    properties = {key: {'enum': values} for key, values in controls.items() if isinstance(values, list)}
+    if controls:
+        properties['dimensions'] = obj({'width': {'type': 'integer', 'minimum': 1}, 'height': {'type': 'integer', 'minimum': 1}}, ('width', 'height'))
+        properties['youtubeUrl'] = {'type': 'string', 'maxLength': 2048}
+        properties['systemInstruction'] = {'type': 'string', 'maxLength': 10000}
+        properties['maxOutputTokens'] = {'type': 'integer', 'minimum': 1, 'maximum': 65536}
+        properties['compressionQuality'] = {'type': 'integer', 'minimum': 0, 'maximum': 100}
+    return obj(properties)
+
+
 def image_schema():
     models = models_of('image', blocks=False)
     return obj({
@@ -73,6 +98,10 @@ def image_schema():
         'aspectRatio': {'enum': union(models, 'aspectRatios'), 'description': 'Per-model values in list_models.'},
         'resolution': {'enum': union(models, 'resolutions'), 'description': 'Per-model values in list_models.'},
         'seed': SEED,
+        'imageBackground': {'enum': union(models, 'backgrounds'), 'description': 'Only models listing backgrounds; transparent requires PNG.'},
+        'imageGenerationOptions': generation_options_schema(models),
+        'documentReferenceIds': upload_references(20, 'PDF or plain-text document'),
+        'videoReferenceIds': upload_references(10, 'MP4, MOV or WebM video'),
         'referenceIds': references(max((m.get('capabilities', {}).get('maxReferenceImages', 0) for m in models), default=0), 'image'),
         'task': {'enum': ['SVG_LAYERING'], 'description': 'Optional specialized task for models that support svgLayering.'},
         'layers': {**obj({'maxImages': {'type': 'integer', 'minimum': 2, 'maximum': 100}}),
@@ -143,14 +172,20 @@ def canonical(kind, arguments):
 
 def reference_urls(user, ids, kind, name):
     """Library URLs, in order, for finished generations of ``kind`` or the caller's own ready ``kind`` uploads."""
-    rows = {str(pk): (row_kind, status, url) for pk, row_kind, status, url in
-            Generation.objects.filter(pk__in=ids).values_list('id', 'kind', 'status', 'url')}
+    if name in UPLOAD_ONLY:
+        rows = {}
+    else:
+        rows = {str(pk): (row_kind, status, url) for pk, row_kind, status, url in
+                Generation.objects.filter(pk__in=ids).values_list('id', 'kind', 'status', 'url')}
     files = {str(row.id): row for row in UploadSession.objects.filter(pk__in=set(ids) - set(rows), actor_id=user.id)}
     found = []
     for identifier in ids:
         if identifier in files:
             found.append(uploaded(files[identifier], kind, name))
             continue
+        if name in UPLOAD_ONLY:
+            raise errors.ToolError(errors.NOT_FOUND, f'{name}: no upload {identifier} of yours exists. {name} takes only your own '
+                                                     f'{kind} uploads from upload_reference; library generations are not accepted.')
         if identifier not in rows:
             raise errors.ToolError(errors.NOT_FOUND, f'{name}: no generation or upload {identifier} is visible to you. '
                                                      'Use search_generations or upload_reference.')
@@ -225,7 +260,7 @@ def prepare(kind):
         for name, (field, wanted, single) in REFERENCES[kind].items():
             if values.get(name):
                 urls = reference_urls(principal.user, [values[name]] if single else values[name], wanted, name)
-                body[field] = urls[0] if single else urls
+                body[field] = urls[0] if single else [*(body.get(field) or []), *urls]
         if kind == 'image' and (values.get('baseImageId') or values.get('maskImageId')):
             if not (values.get('baseImageId') and values.get('maskImageId')):
                 raise errors.ToolError(errors.INVALID_INPUT, 'Hard mask editing requires both baseImageId and maskImageId.')

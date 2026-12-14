@@ -19,7 +19,14 @@ DEFAULT_PRICING = [{'model': 'Nano Banana 2',
   'notes': 'Gemini Nano Banana 3; base = 1K, scaled by resolution factor. Vertex AI / Model Garden image output '
            '$30/1M tokens (cloud.google.com/vertex-ai/generative-ai/pricing, read 2026-12-11, 2026-12-14): 1,120 tokens 1K = '
            '$0.0336 (4c), 1,680 tokens 2K = $0.0504 (6c), 3,780 tokens 4K = $0.1134 (12c), 11,340 tokens 8K = $0.3402 (35c) '
-           'per image, rounded up to whole cents; decomposed layers bill per output image; thinking and input tokens not included'},
+           'per image, rounded up to whole cents; custom dimensions use the 1K or 2K tier; decomposed layers bill per output image. '
+           'cloud.google.com/model-garden/pricing, Nano Banana [5], read 2026-12-14; thinking, input and search query tokens not included'},
+ {'model': 'Nano Banana 3 · search',
+  'unitCostCents': 1400,
+  'unit': 'per_1000_requests',
+  'notes': 'Grounding with Google Search for a Nano Banana 3 image, added to the image estimate once per enabled search type '
+           '(web, image). Model Garden pricing, Pricing with grounding, read 2026-12-14: 14 USD per 1,000 search queries. '
+           'Google chooses the query count, so the charge stays an estimate'},
  {'model': 'Kling Image 3.0',
   'unitCostCents': 3,
   'unit': 'per_image',

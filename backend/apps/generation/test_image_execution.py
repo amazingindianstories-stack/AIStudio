@@ -63,6 +63,30 @@ class ImageExecutionTests(TestCase):
     def face(self):
         self.deps.assemble.return_value['judgeFace'] = {'mimeType': 'image/png', 'data': 'face'}
 
+    def test_nb3_custom_rgba_master_and_grounding_survive_execution(self):
+        output = io.BytesIO()
+        Image.new('RGBA', (1920, 1080), (255, 0, 0, 0)).save(output, format='PNG')
+        native = output.getvalue()
+        self.item.model, self.item.resolution = 'Nano Banana 3', '8K'
+        options = {'dimensions': {'width': 1920, 'height': 1080}, 'background': 'transparent', 'search': 'web'}
+        self.item.submission_input = {'generationOptions': options}
+        source = {'url': 'https://example.org/page', 'title': 'Teapot', 'type': 'web'}
+        self.deps.gemini_generate.return_value = {'base64': base64.b64encode(native).decode(), 'mimeType': 'image/png',
+            'groundingSources': [source], 'searchEntryPoint': '<div class="chip">teapot</div>'}
+        self.env['POST_CRISPEN'] = '1'
+        estimate = self.item.cost_cents
+        result = self.execute()
+        self.assertEqual((result['cost_cents'], result['cost_basis']), (estimate, 'estimated'))
+        self.assertEqual(result['provider_usage']['searchEntryPoint'], '<div class="chip">teapot</div>')
+        self.assertEqual(self.stored(), native)
+        self.assertEqual(Image.open(io.BytesIO(self.stored())).getpixel((0, 0))[3], 0)
+        from apps.media.derivatives import encode_tiers_from_bytes
+        preview = encode_tiers_from_bytes(native, widths=[256])[256]
+        self.assertEqual(Image.open(io.BytesIO(preview)).getpixel((0, 0))[3], 0)
+        self.assertEqual(result['provider_usage']['groundingSources'], [source])
+        self.assertEqual(self.deps.gemini_generate.call_args.args[0]['options'], options)
+        self.assertNotIn('aspectRatio', self.deps.assemble.call_args.args[3])
+
     def test_single_original_bytes_ratio_seed_and_no_item_mutation(self):
         original = vars(self.item).copy()
         result = self.execute()

@@ -16,6 +16,7 @@ from apps.generation.model_registry import model_definition, capability
 from apps.generation.prompting.assembler import assemble_prompt
 from apps.generation.prompting import image_prep, face_judge
 from apps.generation.providers import gemini, kling, openai_image, seedream, higgsfield
+from apps.generation.providers.gemini_options import REFERENCE_FILE_BYTES, advanced_request
 from apps.media.persistence import measure_generated_media
 from apps.integrations.remote import IMAGE_RESULT_MAX_BYTES, get_media_fetcher
 from apps.media.storage import get_storage
@@ -284,10 +285,11 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
         if reconciled is not None:
             cost, basis = reconciled, 'reconciled'
     else:
-        options = getattr(item, 'submission_input', None) or {}
-        task = options.get('task')
-        mask_edit = options.get('maskEdit')
-        layers_opt = options.get('layers')
+        submission = getattr(item, 'submission_input', None) or {}
+        options = submission.get('generationOptions', {})
+        task = submission.get('task')
+        mask_edit = submission.get('maskEdit')
+        layers_opt = submission.get('layers')
         if task == 'UPSCALE':
             # Direct UPSCALE forbids any text prompt; pass only the source image(s).
             if not references:
@@ -298,9 +300,17 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                        'imageSize': size, 'modelDisplay': model, 'task': 'UPSCALE'}
             count = 1
         else:
-            assembled = assemble()
-            size = '8K' if resolution == '8K' else '4K' if resolution == '4K' else '2K' if resolution in ('2K', '1080p') else '1K'
-            payload = {'assembled': assembled, 'aspectRatio': ratio, 'imageSize': size, 'modelDisplay': model, 'seed': seed}
+            assembled = assemble(with_ratio=not (options.get('dimensions') or options.get('automaticAspect')))
+            media_parts = []
+            for index, ref in enumerate(submission.get('generationReferenceFiles') or []):
+                signal.check()
+                media = deps.storage().read_as_base64(ref, max_bytes=REFERENCE_FILE_BYTES)
+                media_parts.append({'text': f'VIDEO OR DOCUMENT REFERENCE {index + 1}'})
+                media_parts.append({'inlineData': media})
+            size = '8K' if resolution == '8K' and '8K' in capability(model, 'resolutions', []) else '4K' if resolution == '4K' else '2K' if resolution in ('2K', '1080p') else '1K'
+            advanced = bool(capability(model, 'generationControls', None)) and advanced_request(options, size)
+            payload = {'assembled': assembled, 'aspectRatio': ratio, 'imageSize': size, 'modelDisplay': model, 'seed': seed,
+                       'options': options, 'mediaParts': media_parts}
             if mask_edit:
                 payload['maskEdit'] = {
                     'baseImage': deps.storage().read_as_base64(mask_edit['baseImage']),
@@ -310,7 +320,7 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                 payload['task'] = task
             if layers_opt:
                 payload['layers'] = layers_opt
-            count = 1 if (mask_edit or task or layers_opt) else (bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1)
+            count = 1 if (mask_edit or task or layers_opt or advanced) else (bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1)
         responses = []
         if count > 1:
             with deps.temporary_directory(prefix='veevee-best-of-') as directory:
@@ -359,9 +369,14 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
             if layers_opt:
                 pricing = deps.pricing if deps.pricing is not None else deps.read_pricing()
                 cost = compute_cost({'model': model, 'resolution': size, 'hasReferenceImage': bool(references),
-                                     'submissionInput': {'layers': layers_opt},
+                                     'submissionInput': {'layers': layers_opt, 'generationOptions': options},
                                      'outputImages': 1 + len(layers or [])}, pricing, at=job_time(item))
-        if env.get('POST_CRISPEN') == '1':
+            details = {'generatedText': result.get('text'), 'thoughtSummaries': result.get('thoughtSummaries'),
+                       'additionalImages': [save(base64.b64decode(image['data'], validate=True), 'jpg' if image.get('mimeType') == 'image/jpeg' else 'png')
+                                            for image in (result.get('images') or [])[:-1]],
+                       **{key: result.get(key) for key in ('groundingSources', 'groundingSupports', 'searchEntryPoint')}}
+            usage = {key: value for key, value in details.items() if value} or None
+        if env.get('POST_CRISPEN') == '1' and not capability(model, 'generationControls', None):
             signal.check()
             sharpened = deps.crispen(mime, encoded)
             encoded, mime = sharpened['data'], sharpened['mimeType']
