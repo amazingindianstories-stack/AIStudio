@@ -160,7 +160,10 @@ class ProviderAdapterTests(SimpleTestCase):
         self.assertEqual({display: url for display, (url, _) in sent.items()}, {'Nano Banana Pro': pro, 'nano-banana-pro': pro,
             'Nano Banana 2.1': fast, 'nano-banana-2-1': fast, 'Nano Banana 3': v3, 'nano-banana-3': v3, None: pro, 'unknown model': pro})
         # The request body is the same documented generateContent shape for both models.
-        self.assertEqual(len({body for _, body in sent.values()}), 1)
+        # Nano Banana 3 alone also requests its default PNG output.
+        self.assertEqual(len({body for display, (_, body) in sent.items() if display not in ('Nano Banana 3', 'nano-banana-3')}), 1)
+        self.assertEqual(sent['Nano Banana 3'][1], sent['nano-banana-3'][1])
+        self.assertEqual(json.loads(sent['Nano Banana 3'][1])['generationConfig']['imageConfig']['imageOutputOptions'], {'mimeType': 'image/png'})
         body = json.loads(sent['Nano Banana 2.1'][1])
         self.assertEqual(body['generationConfig'], {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K'}, 'seed': 7})
         self.assertEqual(list(body), ['contents', 'generationConfig'])
@@ -186,7 +189,7 @@ class ProviderAdapterTests(SimpleTestCase):
         for display, model, config in (
                 ('Nano Banana Pro', 'gemini-3-pro-image', {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K'}, 'seed': 7}),
                 ('Nano Banana 2.1', 'gemini-nano-banana-2.1', {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K'}}),
-                ('Nano Banana 3', 'gemini-nano-banana-3', {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K'}})):
+                ('Nano Banana 3', 'gemini-nano-banana-3', {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': {'aspectRatio': '16:9', 'imageSize': '4K', 'imageOutputOptions': {'mimeType': 'image/png'}}})):
             transport = ScriptedTransport(result(response))
             with patch.object(gemini, 'HttpTransport', return_value=transport) as made, \
                     patch('apps.integrations.google_genai._access_token', return_value='minted') as minted:

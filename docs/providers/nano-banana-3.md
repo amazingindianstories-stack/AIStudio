@@ -10,7 +10,7 @@ The composer and MCP `generate_image` accept `imageGenerationOptions`. Options a
 | `automaticAspect` | Boolean; omit the provider aspect ratio |
 | `thinkingLevel` | `MINIMAL`, `MEDIUM`, `HIGH`; omission keeps Google's default |
 | `search` | `off`, `web`, `image`, `webAndImage` |
-| `format` | `auto`, `png`, `jpeg` |
+| `format` | `auto`, `png`, `jpeg`; omitted means PNG (`imageOutputOptions.mimeType` is sent as `image/png`), `auto` sends nothing and lets the provider choose |
 | `compressionQuality` | 0 to 100, JPEG only |
 | `personGeneration` | `ALLOW_ALL`, `ALLOW_ADULT`, `ALLOW_NONE` |
 | `prominentPeople` | `ALLOW_PROMINENT_PEOPLE`, `BLOCK_PROMINENT_PEOPLE` |
