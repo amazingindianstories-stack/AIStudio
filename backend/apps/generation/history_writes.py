@@ -100,6 +100,8 @@ def history_mutation(request, user):
                 'ownerId': str(item.user_id) if item.user_id else None,
                 'costCents': item.cost_cents, 'priceCents': item_price(item), 'costBasis': item.cost_basis,
                 'resolution': item.resolution, 'duration': item.duration, 'taskId': item.task_id}
+            from .services.image_threads import remove_provider_data
+            remove_provider_data(item)
             keep_cost(item, user.id)
             item.delete()
             log_activity(user.id, 'delete', detail)

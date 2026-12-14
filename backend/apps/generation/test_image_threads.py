@@ -1,0 +1,264 @@
+import json
+import uuid
+from types import SimpleNamespace
+from unittest.mock import patch
+from django.test import TransactionTestCase, SimpleTestCase, override_settings
+from apps.authentication.models import User
+from apps.common.leases import now_ms
+from apps.generation.models import Generation, DeletedGenerationCost
+from apps.generation.providers import nb3_interactions as provider
+from apps.generation.services import image_threads, submission, paid_guard
+from apps.integrations.transport import HttpResult, ProviderError
+from .test_provider_adapters import ScriptedTransport
+
+
+class InteractionAdapterTests(SimpleTestCase):
+    def payload(self, options=None, **extra):
+        return provider.build_payload({'assembled': {'groups': [], 'instruction': 'Make it blue'},
+            'modelDisplay': 'Nano Banana 3', 'imageSize': '8K', 'aspectRatio': '4:5', 'options': options or {}, **extra}, {})
+
+    def test_chain_repeats_controls_and_stores_background_interaction(self):
+        body = self.payload({'thinkingLevel': 'HIGH', 'includeThoughts': True, 'background': 'transparent'}, previousInteractionId='previous')
+        self.assertEqual(body['previous_interaction_id'], 'previous')
+        self.assertEqual(body['response_format'], [{'type': 'image', 'delivery': 'inline', 'aspect_ratio': '4:5',
+            'image_size': '8K', 'background': 'transparent', 'mime_type': 'image/png'}])
+        self.assertEqual(body['generation_config'], {'thinking_level': 'high', 'thinking_summaries': 'auto'})
+        self.assertTrue(body['store'])
+        self.assertTrue(body['background'])
+        self.assertEqual(body['input'][0]['content'], [{'type': 'text', 'text': 'Make it blue'}])
+
+    def test_custom_dimensions_omit_preset_and_aspect(self):
+        body = self.payload({'dimensions': {'width': 1920, 'height': 1080}})
+        self.assertNotIn('aspect_ratio', body['response_format'][0])
+        self.assertNotIn('image_size', body['response_format'][0])
+        self.assertEqual(body['generation_config']['image_config']['image_size'], '1920x1080')
+
+    def test_result_uses_current_turn_not_ancestor_images(self):
+        result = provider.image_result({'steps': [
+            {'type': 'model_output', 'content': [{'type': 'image', 'data': 'old'}]},
+            {'type': 'user_input', 'content': [{'type': 'image', 'data': 'input'}]},
+            {'type': 'model_output', 'content': [{'type': 'text', 'text': 'New'}, {'type': 'image', 'data': 'new'}]}]})
+        self.assertEqual(result['base64'], 'new')
+        self.assertEqual(result['text'], 'New')
+
+    def test_lifecycle_uses_exact_receipt_and_missing_delete_is_success(self):
+        transport = ScriptedTransport(HttpResult(200, b'{"id":"abc","status":"completed"}'),
+            HttpResult(200, b'{"status":"cancelled"}'), HttpResult(404, b'{}'))
+        with patch('apps.generation.providers.omni.authentication', return_value=('https://aiplatform.googleapis.com/v1beta1/projects/fixture/locations/global/interactions', {})):
+            self.assertEqual(provider.retrieve('abc', transport=transport)['id'], 'abc')
+            provider.cancel('abc', transport=transport)
+            provider.delete('abc', transport=transport)
+        self.assertEqual([call[0][0] for call in transport.calls], ['GET', 'POST', 'DELETE'])
+        self.assertTrue(transport.calls[1][0][1].endswith('/abc/cancel'))
+        self.assertIsNone(transport.calls[1][1]['body'])
+
+
+@override_settings(VEEVEE_PAID_GUARD=None)
+class ImageThreadTests(TransactionTestCase):
+    def setUp(self):
+        self.user = User.objects.create(id=uuid.uuid4(), email='thread@example.test', name='Thread', role='admin',
+                                        password_hash='x', password_salt='y', created_at=1)
+        self.now = now_ms()
+        identifier = uuid.uuid4()
+        self.root = Generation.objects.create(id=identifier, image_thread_id=identifier, kind='image', status='succeeded',
+            prompt='A teapot', model='Nano Banana 3', aspect_ratio='4:5', resolution='2K', user_id=self.user.id,
+            cost_cents=6, task_id='turn-one', interaction_expires_at=self.now + provider.TTL_MS,
+            submission_input={'interactionSession': True, 'generationOptions': {'thinkingLevel': 'HIGH', 'background': 'transparent'}},
+            created_at=self.now, updated_at=self.now)
+
+    def test_followup_is_new_priced_generation_with_inherited_controls(self):
+        with patch('apps.generation.services.submission.submit_generation', return_value={'id': 'new'}) as submit:
+            image_threads.followup(self.user, str(self.root.id), 'Make it blue', idempotency_key='follow-up-key')
+        args, kwargs = submit.call_args
+        self.assertEqual(args[:2], (self.user, 'image'))
+        self.assertEqual(args[2], {'imageParentId': str(self.root.id), 'model': 'Nano Banana 3', 'prompt': 'Make it blue', 'aspectRatio': '4:5', 'resolution': '2K',
+            'projectId': None, 'folderId': None, 'imageGenerationOptions': {'thinkingLevel': 'HIGH', 'background': 'transparent'}})
+        self.assertEqual(kwargs['thread_parent'].id, self.root.id)
+        self.assertEqual(kwargs['idempotency_key'], 'follow-up-key')
+
+    def test_foreign_actor_cannot_read_continue_or_delete(self):
+        stranger = SimpleNamespace(id=uuid.uuid4(), role='user')
+        for operation in (lambda: image_threads.read_thread(stranger, str(self.root.id)),
+                          lambda: image_threads.followup(stranger, str(self.root.id), 'Blue'),
+                          lambda: image_threads.delete_thread(stranger, str(self.root.id))):
+            with self.assertRaises(submission.Refused) as refusal:
+                operation()
+            self.assertEqual(refusal.exception.status, 404)
+
+    def test_expiry_refuses_quote_submission_and_execution(self):
+        self.root.interaction_expires_at = self.now - 1
+        self.root.save(update_fields=['interaction_expires_at'])
+        for quote in (True, False):
+            with self.assertRaises(submission.Refused):
+                image_threads.followup(self.user, str(self.root.id), 'Blue', quote=quote)
+        item = SimpleNamespace(image_parent_id=self.root.id, image_thread_id=self.root.id, user_id=self.user.id, project_id=None, submission_input={'threadParentId': str(self.root.id), 'threadId': str(self.root.id)})
+        with self.assertRaises(ValueError):
+            image_threads.parent_for_execution(item)
+
+    def child(self, **fields):
+        return Generation.objects.create(id=uuid.uuid4(), image_thread_id=self.root.id, image_parent_id=self.root.id,
+            kind='image', prompt='Blue', model='Nano Banana 3', aspect_ratio='4:5', resolution='2K', user_id=self.user.id,
+            submission_input=self.root.submission_input, created_at=self.now + 1, updated_at=self.now + 1,
+            **{'status': 'succeeded', 'task_id': 'turn-two', 'interaction_expires_at': self.now + provider.TTL_MS + 1000, **fields})
+
+    def test_child_can_continue_after_parent_is_deleted(self):
+        child = self.child()
+        self.root.delete()
+        with patch('apps.generation.services.submission.submit_generation', return_value={'id': 'new'}):
+            self.assertEqual(image_threads.followup(self.user, str(child.id), 'Green'), {'id': 'new'})
+
+    def test_inflight_turn_refuses_second_submission_and_deletion(self):
+        self.child(status='running')
+        with self.assertRaises(submission.Refused):
+            image_threads.followup(self.user, str(self.root.id), 'Green')
+        with self.assertRaises(submission.Refused):
+            image_threads.delete_thread(self.user, str(self.root.id))
+
+    def test_deleting_thread_deletes_every_provider_copy_and_keeps_costs(self):
+        child = self.child()
+        with patch.object(provider, 'delete') as delete, patch.dict('os.environ', {'MOCK_GENERATION': '0'}):
+            result = image_threads.delete_thread(self.user, str(child.id))
+        self.assertEqual({call.args[0] for call in delete.call_args_list}, {'turn-one', 'turn-two'})
+        self.assertEqual(set(result['deletedIds']), {str(self.root.id), str(child.id)})
+        self.assertEqual(Generation.objects.count(), 0)
+        self.assertEqual(DeletedGenerationCost.objects.count(), 2)
+
+    def test_failed_provider_delete_keeps_local_receipts_for_retry(self):
+        with patch.object(provider, 'delete', side_effect=ProviderError('unavailable')), patch.dict('os.environ', {'MOCK_GENERATION': '0'}):
+            with self.assertRaises(ProviderError):
+                image_threads.delete_thread(self.user, str(self.root.id))
+        self.assertTrue(Generation.objects.filter(pk=self.root.id).exists())
+        self.assertEqual(DeletedGenerationCost.objects.count(), 0)
+
+    def test_expiry_cleanup_does_not_expire_child_or_remove_local_images(self):
+        child = self.child()
+        with patch.object(provider, 'delete') as delete:
+            result = image_threads.cleanup_expired(now=self.root.interaction_expires_at, env={'MOCK_GENERATION': '0'})
+        self.assertEqual(result['expired'], 1)
+        delete.assert_called_once_with('turn-one', env={'MOCK_GENERATION': '0'})
+        self.root.refresh_from_db(); child.refresh_from_db()
+        self.assertIsNone(self.root.interaction_expires_at)
+        self.assertIsNotNone(child.interaction_expires_at)
+        self.assertEqual(Generation.objects.count(), 2)
+
+    def test_paid_guard_session_quote_uses_only_interactions_create(self):
+        contract = paid_guard.execution_contract(self.root)
+        with patch.dict('os.environ', {'GCP_PROJECT_ID': 'mock-project'}):
+            quote = paid_guard.quote_for(contract, {'approved_scope': paid_guard.UNLIMITED_SCOPE, 'unlimited_new_jobs': True})
+        self.assertEqual(len(quote['allowed_paid_endpoints']), 1)
+        self.assertTrue(quote['allowed_paid_endpoints'][0].endswith('/locations/global/interactions'))
+        self.assertEqual(quote['provider_payload_allowed_values']['model'], ['gemini-nano-banana-3'])
+
+    def test_cancel_accepted_session_queries_then_confirms_without_losing_cost(self):
+        from .services import cancellation
+        from unittest.mock import Mock
+        self.root.status = 'running'
+        self.root.save(update_fields=['status'])
+        query = Mock(side_effect=[{'status': 'running'}, {'status': 'cancelled'}])
+        cancel = Mock()
+        current, _ = cancellation.cancel_generation(self.root.id, self.user, env={}, adapters={'nb3': (query, cancel)})
+        self.assertEqual((current.status, current.cancellation_state, current.cost_cents), ('cancelled', 'confirmed', 6))
+        self.assertEqual(current.cost_basis, 'cancelled_billing_unconfirmed')
+        cancel.assert_called_once()
+
+    def test_completed_session_is_not_cancelled_and_is_left_for_worker_to_save(self):
+        from .services import cancellation
+        from unittest.mock import Mock
+        self.root.status = 'running'
+        self.root.save(update_fields=['status'])
+        cancel = Mock()
+        current, _ = cancellation.cancel_generation(self.root.id, self.user, env={},
+            adapters={'nb3': (Mock(return_value={'status': 'succeeded'}), cancel)})
+        self.assertEqual(current.status, 'running')
+        cancel.assert_not_called()
+
+
+class ImageThreadMigrationTests(TransactionTestCase):
+    def test_upgrade_from_previous_schema_preserves_existing_generations(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+        executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
+        previous = [node for node in latest if node[0] != 'generation'] + [('generation', '0016_generation_price_credit')]
+        identifier = uuid.uuid4()
+        try:
+            executor.migrate(previous)
+            old = executor.loader.project_state(previous).apps.get_model('generation', 'Generation')
+            old.objects.create(id=identifier, kind='image', status='succeeded', model='Nano Banana 3', prompt='Original',
+                aspect_ratio='4:5', cost_cents=6, url='/api/media/original.png', created_at=1, updated_at=1)
+            MigrationExecutor(connection).migrate(latest)
+            row = Generation.objects.get(pk=identifier)
+            self.assertEqual((row.prompt, row.url, row.cost_cents), ('Original', '/api/media/original.png', 6))
+            self.assertIsNone(row.image_thread_id)
+            self.assertIsNone(row.interaction_expires_at)
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT indisvalid FROM pg_index JOIN pg_class ON indexrelid=pg_class.oid WHERE relname='generations_image_thread_idx'")
+                self.assertEqual(cursor.fetchone(), (True,))
+        finally:
+            MigrationExecutor(connection).migrate(latest)
+
+
+class ImageThreadHTTPTests(TransactionTestCase):
+    from apps.admin_dashboard.tests import SettingsTests
+    setUp = SettingsTests.setUp
+    cookie = SettingsTests.cookie
+
+    def test_followup_quotes_and_admits_once_and_preserves_native_thread(self):
+        from apps.admin_dashboard.tests import UID
+        self.cookie()
+        first = self.client.post('/api/generate/image', {'model': 'Nano Banana 3', 'prompt': 'A teapot',
+            'aspectRatio': '4:5', 'resolution': '2K', 'imageGenerationOptions': {'thinkingLevel': 'HIGH'}}, content_type='application/json')
+        self.assertEqual(first.status_code, 200, first.content)
+        root = Generation.objects.get(pk=first.json()['id'])
+        self.assertEqual(root.image_thread_id, root.id)
+        self.assertEqual(root.user_id, uuid.UUID(UID))
+        Generation.objects.filter(pk=root.id).update(status='succeeded', task_id='native-root', interaction_expires_at=now_ms() + provider.TTL_MS)
+        body = {'parentId': str(root.id), 'prompt': 'Make it blue'}
+        quote = self.client.post('/api/generate/image/follow-up/quote', body, content_type='application/json')
+        self.assertEqual(quote.status_code, 200, quote.content)
+        self.assertGreater(quote.json()['priceCents'], 0)
+        self.assertEqual(Generation.objects.count(), 1)
+        followup = self.client.post('/api/generate/image/follow-up', body, content_type='application/json', HTTP_IDEMPOTENCY_KEY='image-thread-idempotency')
+        self.assertEqual(followup.status_code, 200, followup.content)
+        row = Generation.objects.get(pk=followup.json()['id'])
+        self.assertEqual((row.image_thread_id, row.image_parent_id), (root.id, root.id))
+        self.assertEqual(row.cost_cents, quote.json()['costCents'])
+        self.assertEqual(row.submission_input['generationOptions'], {'thinkingLevel': 'HIGH'})
+        self.assertEqual(row.submission_input['threadParentId'], str(root.id))
+        again = self.client.post('/api/generate/image/follow-up', body, content_type='application/json', HTTP_IDEMPOTENCY_KEY='image-thread-idempotency')
+        self.assertEqual(again.status_code, 200, again.content)
+        self.assertEqual(again.json()['id'], str(row.id))
+        self.assertEqual(Generation.objects.count(), 2)
+        conflict = self.client.post('/api/generate/image/follow-up', body, content_type='application/json', HTTP_IDEMPOTENCY_KEY='another-thread-idempotency')
+        self.assertEqual(conflict.status_code, 409, conflict.content)
+        read = self.client.get('/api/generate/image/thread', {'id': str(root.id)})
+        self.assertEqual(len(read.json()['items']), 2)
+
+    def test_worker_persists_session_receipt_and_resumes_without_a_second_create(self):
+        from apps.admin_dashboard.tests import UID
+        from .services import executor, image_execution
+        self.cookie()
+        first = self.client.post('/api/generate/image', {'model': 'Nano Banana 3', 'prompt': 'A teapot',
+            'aspectRatio': '4:5', 'resolution': '2K'}, content_type='application/json')
+        identifier = first.json()['id']
+        expiry = now_ms() + provider.TTL_MS
+        submitted = []
+        def start(item, *, on_task, **kwargs):
+            submitted.append(str(item.id))
+            on_task('native-background', interaction_expires_at=expiry)
+            raise image_execution.task_pending()
+        result = executor.process_generation(identifier, owner='test-native-start', heartbeat=False, env={}, image_execute=start)
+        self.assertEqual(result['kind'], 'pending')
+        row = Generation.objects.get(pk=identifier)
+        self.assertEqual((row.task_id, row.interaction_expires_at), ('native-background', expiry))
+        Generation.objects.filter(pk=identifier).update(poll_error_count=20)
+        # Short native polls must not exhaust the legacy adapter's twelve ten-minute deferrals.
+        result = executor.process_generation(identifier, owner='test-native-poll', heartbeat=False, env={},
+            image_execute=lambda *args, **kwargs: (_ for _ in ()).throw(image_execution.task_pending()))
+        self.assertEqual(result['kind'], 'pending')
+        def finish(item, **kwargs):
+            self.assertEqual(item.task_id, 'native-background')
+            return {'status': 'succeeded', 'url': '/api/media/native-master.png'}
+        result = executor.process_generation(identifier, owner='test-native-finish', heartbeat=False, env={}, image_execute=finish)
+        self.assertEqual(result['kind'], 'succeeded')
+        self.assertEqual(len(submitted), 1)

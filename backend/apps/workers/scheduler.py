@@ -30,6 +30,11 @@ def check_db_connections():
     return {'ok': True, 'used': usage['used'], 'available': usage['available']}
 
 
+def cleanup_image_sessions():
+    from apps.generation.services.image_threads import cleanup_expired
+    return cleanup_expired()
+
+
 def cleanup_uploads():
     """Remove expired incomplete resumable uploads; READY rows and legacy keys without rows are never touched."""
     from apps.media.storage import get_storage
@@ -128,7 +133,7 @@ def default_handlers():
                 'push': push_notifications, 'notifications': prune_notifications,
                 'talktracks': process_talktracks,
                 'flow_versions': prune_flow_versions, 'uploads': cleanup_uploads, 'agent_runs': resume_agent_runs,
-                'db_connections': check_db_connections}
+                'db_connections': check_db_connections, 'image_sessions': cleanup_image_sessions}
     if getattr(settings, 'VEEVEE_MANAGED_PORTRAITS', False):
         handlers['portraits'] = maintain_portraits
         handlers['portrait_uploads'] = process_portrait_uploads
@@ -141,7 +146,7 @@ def tick(*, now=None, handlers=None, next_due=None):
     # Every process startup sweeps its current slot, even after the exact
     # slot time. Daily slots start at 03:17 UTC; other slots align to the epoch.
     periods = {'board_table_reminders': (3600000, 0), 'depth': (60000, 0), 'video': (900000, 0), 'video_costs': (900000, 450000), 'exports': (900000, 0),
-               'login': (86400000, (3*60+17)*60000), 'board_saves': (86400000, (3*60+17)*60000),
+               'image_sessions': (900000, 0), 'login': (86400000, (3*60+17)*60000), 'board_saves': (86400000, (3*60+17)*60000),
                'board_activity': (86400000, (3*60+17)*60000), 'board_notifications': (86400000, (3*60+17)*60000),
                'notifications': (86400000, (3*60+17)*60000),
                'flow_versions': (86400000, (3*60+17)*60000), 'uploads': (86400000, (3*60+17)*60000),

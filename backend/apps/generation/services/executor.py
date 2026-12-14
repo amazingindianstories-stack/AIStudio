@@ -123,7 +123,7 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
     unit_cost = (item.cost_cents or 0) / count
     accepted = []
 
-    def on_task(task_id, index=0, requested_count=1):
+    def on_task(task_id, index=0, requested_count=1, *, interaction_expires_at=None):
         nonlocal expected
         if not isinstance(task_id, str) or not task_id:
             raise ValueError('Provider returned an invalid task receipt.')
@@ -133,6 +133,8 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
         update = {'task_id': accepted[0], 'candidate_task_ids': accepted[1:] if requested_count > 1 else None,
             'submitted_at': timestamp, 'next_poll_at': timestamp + 5000,
             'updated_at': max(timestamp, expected.updated_at + 1)}
+        if interaction_expires_at is not None:
+            update['interaction_expires_at'] = interaction_expires_at
         if item.kind == 'video':
             update['provider_status'] = None      # the receipt ends SUBMISSION_PENDING; the poller owns the status from here
             update['cost_cents'] = math.floor(unit_cost * len(accepted) + .5)
@@ -201,7 +203,9 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
             # the provider never settles ends as failed instead of pinning worker slots; the task id stays for inspection.
             deferrals = (expected.poll_error_count or 0) + (1 if getattr(error, 'code', None) == 'task_pending' else 0)
             age = now_ms() - (expected.submitted_at or expected.created_at or now_ms())
-            if age > image_execution.TASK_GIVE_UP_MS or deferrals >= image_execution.TASK_MAX_DEFERRALS:
+            from apps.generation.providers.nb3_interactions import uses_session
+            # Native background turns poll once per visit; other adapters wait up to ten minutes per deferral.
+            if age > image_execution.TASK_GIVE_UP_MS or (not uses_session(item) and deferrals >= image_execution.TASK_MAX_DEFERRALS):
                 timestamp = now_ms()
                 try:
                     failed = _fenced_update(expected, owner, {'status': 'failed', 'error': image_execution.TASK_ABANDONED,

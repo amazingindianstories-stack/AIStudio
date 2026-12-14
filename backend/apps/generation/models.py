@@ -78,6 +78,10 @@ class Generation(models.Model):
     is_favorite = models.BooleanField(default=False, db_default=False)
     favorited_at = models.BigIntegerField(null=True)
     task_id = models.TextField(null=True)
+    # Native NB3 thread ids are application ids; task_id is the private provider receipt.
+    image_thread_id = models.UUIDField(null=True)
+    image_parent_id = models.UUIDField(null=True)
+    interaction_expires_at = models.BigIntegerField(null=True)
     source_generation_id = models.UUIDField(null=True)
     draft_task_id = models.TextField(null=True)
     submitted_at = models.BigIntegerField(null=True)
@@ -127,6 +131,7 @@ class Generation(models.Model):
         managed = True
         db_table = 'generations'
         indexes = [
+            PostgreSQLIndex(fields=['image_thread_id'], condition=models.Q(image_thread_id__isnull=False), name='generations_image_thread_idx'),
             PostgreSQLIndex(name='generations_created_at_idx', fields=['created_at']),
             PostgreSQLIndex(name='generations_queue_idx', fields=['status', 'kind', 'created_at']),
             PostgreSQLIndex(name='generations_project_id_idx', fields=['project']),

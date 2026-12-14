@@ -122,6 +122,8 @@ def image_input(body, user_id):
         from apps.generation.providers.gemini_options import options_for, reference_files_for
         try:
             item['submissionInput'] = {'generationOptions': options_for(model, body)}
+            if not any(body.get(key) for key in ('imageMask', 'imageTask', 'imageLayers')):
+                item['submissionInput']['interactionSession'] = True
             files = reference_files_for(model, body, user_id)
             if files:
                 item['submissionInput']['generationReferenceFiles'] = files
@@ -725,6 +727,8 @@ def _persist(item):
 
 def finish_enqueue(item, prepared, identifier, now, user_id):
     result = {**item,**prepared,'id':str(identifier),'status':'queued','createdAt':now,'updatedAt':now}
+    if (result.get('submissionInput') or {}).get('interactionSession'):
+        result.setdefault('imageThreadId', str(identifier))
     if user_id is not None: result['userId'] = str(user_id)
     warnings = reference_warnings(item['prompt'], result.get('referenceImages'), assets(user_id))
     row = persist(result)

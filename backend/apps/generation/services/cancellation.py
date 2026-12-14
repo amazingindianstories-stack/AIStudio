@@ -17,7 +17,7 @@ from apps.common.leases import now_ms
 from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.generation.model_registry import model_definition
-from apps.generation.providers import omni, omnihuman, seedance
+from apps.generation.providers import omni, omnihuman, seedance, nb3_interactions
 from apps.generation.realtime import publish_best_effort
 from . import coordinator
 from .deadline import Cancellation
@@ -28,7 +28,7 @@ PENDING = 'pending'   # asked by a caller without provider credentials; the gene
 DEFERRED = 'Cancellation requested. Veevee is asking the provider to stop this generation.'
 COST_UNCONFIRMED = cost_basis.CANCELLED_BILLING_UNCONFIRMED
 COST_UNSUBMITTED = cost_basis.CANCELLED_BEFORE_SUBMISSION
-ADAPTERS = {'byteplus': (seedance.get_video_task, seedance.cancel_video_task),
+ADAPTERS = {'nb3': (nb3_interactions.status, nb3_interactions.cancel), 'byteplus': (seedance.get_video_task, seedance.cancel_video_task),
             'omni': (omni.get_cancel_status, omni.cancel_video_task),
             'omnihuman': (omnihuman.get_video_task, omnihuman.cancel_video_task)}
 
@@ -40,6 +40,8 @@ class CancelError(Exception):
 
 
 def provider_for(item, env=None):
+    if item.kind == 'image' and nb3_interactions.uses_session(item):
+        return 'nb3'
     provider = (model_definition(item.model) or {}).get('provider')
     if provider == 'omni' and item.task_id and (model_definition(item.model) or {}).get('interactionsBackend') == 'gemini':
         return None  # Historical Gemini API interaction ids must never be sent to Vertex.
@@ -54,7 +56,7 @@ def can_cancel(item, env=None):
     if not item.task_id:
         return item.status == 'queued'
     provider = provider_for(item, env)
-    return provider == 'omni' or item.provider_status not in ('running', 'generating', 'done', 'succeeded', 'completed')
+    return provider in ('omni', 'nb3') or item.provider_status not in ('running', 'generating', 'done', 'succeeded', 'completed')
 
 
 def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=None, defer=False):
@@ -126,7 +128,7 @@ def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=Non
                 result = get_status(task_id, signal=signal)
                 if result['status'] in ('succeeded', 'failed', 'cancelled'):
                     continue
-                if provider_for(item, env) != 'omni' and result['status'] != 'queued':
+                if provider_for(item, env) not in ('omni', 'nb3') and result['status'] != 'queued':
                     refused, message = True, 'The provider has started this task and can no longer cancel it. It will continue normally.'
                     continue
                 attempted = True
@@ -143,7 +145,14 @@ def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=Non
             if accepted == len(tasks):
                 # Polling, rather than the cancel HTTP response, owns terminal state.
                 current = Generation.objects.get(pk=item.id)
-                advance(current, owner=owner, signal=signal)
+                if provider_for(item, env) == 'nb3':
+                    outcome = get_status(item.task_id, signal=signal)
+                    if outcome['status'] == 'cancelled':
+                        coordinator.compare_and_set_outcome(current, {'status': 'cancelled',
+                            'cancellation_state': 'confirmed', 'cost_basis': COST_UNCONFIRMED,
+                            'completed_at': now_ms(), 'updated_at': now_ms(), 'next_poll_at': None}, owner=owner)
+                else:
+                    advance(current, owner=owner, signal=signal)
     except Exception:
         if attempted:
             state = 'uncertain'

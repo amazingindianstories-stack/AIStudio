@@ -424,3 +424,53 @@ class ImageExecutionTests(TestCase):
         self.item.created_via = 'board'
         self.execute()
         self.assertEqual(self.deps.assemble.call_args.args[3], {'aspectRatio': '1:1', 'referenceUse': 'board'})
+
+
+class NB3SessionExecutionTests(TestCase):
+    setUp = ImageExecutionTests.setUp
+    execute = ImageExecutionTests.execute
+    stored = ImageExecutionTests.stored
+
+    def session(self):
+        self.item.model = 'Nano Banana 3'
+        self.item.image_parent_id = None
+        self.item.image_thread_id = 'thread'
+        self.item.submission_input = {'interactionSession': True, 'generationOptions': {'thinkingLevel': 'HIGH'}}
+        self.deps.interaction_create = Mock(return_value={'id': 'native-turn', 'created': '2026-12-14T12:00:00Z'})
+        self.deps.interaction_retrieve = Mock(return_value={'status': 'completed', 'steps': [
+            {'type': 'model_output', 'content': [{'type': 'image', 'mime_type': 'image/png', 'data': base64.b64encode(png()).decode()}]}]})
+
+    def test_session_receipt_precedes_poll_and_preserves_master_bytes(self):
+        self.session()
+        events = []
+        def receipt(task_id, **metadata):
+            events.append(task_id)
+            self.assertEqual(metadata['interaction_expires_at'], 1797854400000)
+        def retrieve(*args, **kwargs):
+            self.assertEqual(events, ['native-turn'])
+            return {'status': 'completed', 'steps': [{'type': 'model_output', 'content': [
+                {'type': 'image', 'mime_type': 'image/png', 'data': base64.b64encode(png()).decode()}]}]}
+        self.deps.interaction_retrieve.side_effect = retrieve
+        self.assertEqual(self.execute(on_task=receipt)['status'], 'succeeded')
+        self.deps.interaction_create.assert_called_once()
+        self.deps.gemini_generate.assert_not_called()
+        self.assertEqual(self.stored(), png())
+
+    def test_resuming_accepted_interaction_never_submits_or_reassembles_references(self):
+        self.session()
+        self.item.task_id = 'already-accepted'
+        self.assertEqual(self.execute()['status'], 'succeeded')
+        self.deps.interaction_create.assert_not_called()
+        self.deps.assemble.assert_not_called()
+        self.deps.interaction_retrieve.assert_called_once_with('already-accepted', signal=self.signal, env={})
+
+    def test_running_interaction_defers_and_cancelled_interaction_settles(self):
+        self.session()
+        self.item.task_id = 'accepted'
+        self.deps.interaction_retrieve.return_value = {'status': 'in_progress'}
+        with self.assertRaises(ProviderError) as error:
+            self.execute()
+        self.assertEqual(error.exception.code, 'task_pending')
+        self.deps.interaction_retrieve.return_value = {'status': 'cancelled'}
+        self.assertEqual(self.execute()['status'], 'cancelled')
+        self.deps.interaction_create.assert_not_called()

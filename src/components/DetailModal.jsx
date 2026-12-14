@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { GenerationFolderCue, GenerationTimestamp } from "./MediaCard";
 import { ViewerMedia } from "./ViewerMedia";
+import { ImageThread } from "./ImageThread";
 import { GenerationResultDetails } from "./GenerationResultDetails";
 import { LayerPicker } from "./LayeredImage";
 import { generationPieces, layeredResultLabel, pieceDownload } from "@/lib/layered-generations";
@@ -594,6 +595,7 @@ export function DetailModal() {
                 </div>
               )}
 
+              <ImageThread key={`image-thread-${item.id}`} item={item} />
               <GenerationResultDetails item={item} />
               <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">
                 Parameters

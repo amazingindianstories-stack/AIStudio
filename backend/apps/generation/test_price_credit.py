@@ -212,7 +212,7 @@ class MigrationTests(TransactionTestCase):
                                cost_cents=21, created_at=1, updated_at=2)
             executor = MigrationExecutor(connection)
             self.assertEqual([(m.app_label, m.name) for m, backward in executor.migration_plan(final)],
-                             [('generation', '0016_generation_price_credit')])
+                             [('generation', '0016_generation_price_credit'), ('generation', '0017_nb3_threads')])
             executor.migrate(final)
             row = Generation.objects.get(pk=identifier)
             self.assertEqual((row.cost_cents, row.price_cents, row.price_margin_bps, row.price_credit_cents), (21, 21, 0, None))

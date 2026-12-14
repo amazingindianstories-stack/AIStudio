@@ -15,7 +15,7 @@ from apps.generation import cost_basis, provider_cost
 from apps.generation.model_registry import model_definition, capability
 from apps.generation.prompting.assembler import assemble_prompt
 from apps.generation.prompting import image_prep, face_judge
-from apps.generation.providers import gemini, kling, openai_image, seedream, higgsfield
+from apps.generation.providers import gemini, kling, openai_image, seedream, higgsfield, nb3_interactions
 from apps.generation.providers.gemini_options import REFERENCE_FILE_BYTES, advanced_request
 from apps.media.persistence import measure_generated_media
 from apps.integrations.remote import IMAGE_RESULT_MAX_BYTES, get_media_fetcher
@@ -85,6 +85,8 @@ class Dependencies:
     seedream_prepare = staticmethod(prepare_seedream_references)
     seedream_generate = staticmethod(seedream.generate_image)
     gemini_generate = staticmethod(gemini.generate_image)
+    interaction_create = staticmethod(nb3_interactions.create)
+    interaction_retrieve = staticmethod(nb3_interactions.retrieve)
     kling_build = staticmethod(kling.build_input)
     kling_prepare = staticmethod(kling.prep_reference)
     kling_submit = staticmethod(kling.submit_image)
@@ -204,6 +206,8 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
     if env.get('MOCK_GENERATION') == '1':
         signal.wait(700)
         saved = {'url': deps.mock_placeholder(identifier, prompt, ratio, model), 'aspectRatio': ratio}
+        if nb3_interactions.uses_session(item) and not item.task_id and on_task:
+            on_task('mock-nb3-' + identifier, interaction_expires_at=deps.now() + nb3_interactions.TTL_MS)
     elif provider == 'seedream':
         assembled = deps.seedream_resolve(prompt, assets(), references, model)
         prepared = deps.seedream_prepare(assembled['references'], identifier, signal=signal, user_id=item.user_id)
@@ -290,6 +294,7 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
         task = submission.get('task')
         mask_edit = submission.get('maskEdit')
         layers_opt = submission.get('layers')
+        session = nb3_interactions.uses_session(item)
         if task == 'UPSCALE':
             # Direct UPSCALE forbids any text prompt; pass only the source image(s).
             if not references:
@@ -300,9 +305,11 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                        'imageSize': size, 'modelDisplay': model, 'task': 'UPSCALE'}
             count = 1
         else:
-            assembled = assemble(with_ratio=not (options.get('dimensions') or options.get('automaticAspect')))
+            assembled = ({'groups': [], 'instruction': prompt} if session and (item.image_parent_id or item.task_id) else
+                         assemble(with_ratio=not (options.get('dimensions') or options.get('automaticAspect'))))
             media_parts = []
-            for index, ref in enumerate(submission.get('generationReferenceFiles') or []):
+            files = [] if session and (item.image_parent_id or item.task_id) else submission.get('generationReferenceFiles') or []
+            for index, ref in enumerate(files):
                 signal.check()
                 media = deps.storage().read_as_base64(ref, max_bytes=REFERENCE_FILE_BYTES)
                 media_parts.append({'text': f'VIDEO OR DOCUMENT REFERENCE {index + 1}'})
@@ -320,7 +327,38 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                 payload['task'] = task
             if layers_opt:
                 payload['layers'] = layers_opt
-            count = 1 if (mask_edit or task or layers_opt or advanced) else (bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1)
+            count = 1 if (session or mask_edit or task or layers_opt or advanced) else (bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1)
+        def generate():
+            if not session:
+                return deps.gemini_generate(payload, signal=signal, env=env)
+            task_id = item.task_id
+            if not task_id:
+                if item.image_parent_id:
+                    from .image_threads import parent_for_execution
+                    payload['previousInteractionId'] = parent_for_execution(item).task_id
+                started = deps.now()
+                accepted = deps.interaction_create(payload, signal=signal, env=env)
+                task_id = accepted['id']
+                # Use the provider's creation time, with a conservative pre-request fallback.
+                from datetime import datetime
+                try:
+                    created = int(datetime.fromisoformat(accepted['created'].replace('Z', '+00:00')).timestamp() * 1000)
+                except (KeyError, ValueError, TypeError):
+                    created = started
+                if on_task:
+                    on_task(task_id, interaction_expires_at=created + nb3_interactions.TTL_MS)
+                signal.check()
+            done = deps.interaction_retrieve(task_id, signal=signal, env=env)
+            state = done.get('status')
+            if state in ('queued', 'in_progress'):
+                raise task_pending()
+            if state == 'cancelled':
+                return {'cancelled': True}
+            if state != 'completed':
+                raise task_ended({'error': 'NB3 interaction ended without an image.'},
+                                 'NB3 interaction failed.', 'gemini', task_id)
+            return nb3_interactions.image_result(done)
+
         responses = []
         if count > 1:
             with deps.temporary_directory(prefix='veevee-best-of-') as directory:
@@ -354,7 +392,10 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                 path, mime = candidates[best]
                 encoded = base64.b64encode(path.read_bytes()).decode()
         else:
-            result = deps.gemini_generate(payload, signal=signal, env=env)
+            result = generate()
+            if result.get('cancelled'):
+                return {'status': 'cancelled', 'cancellation_state': 'confirmed',
+                        'cost_basis': cost_basis.CANCELLED_BILLING_UNCONFIRMED, 'updated_at': deps.now()}
             responses.append(result.get('responseBytes'))
             encoded, mime = result['base64'], result['mimeType']
             if result.get('svgBase64'):
