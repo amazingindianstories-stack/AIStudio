@@ -124,7 +124,8 @@ Image inputs advertise registry `maskEditing`, `svgLayering`, per-model `layerDe
 `textRecognition`. Mask editing uses `baseImageId` and `maskImageId` and preserves base dimensions; it cannot
 combine with layers or `task`. SVG layering uses `task: "SVG_LAYERING"`. Direct upscale uses `upscale_media`
 with the image model id and `params.resolution`, through the standard quote/admission/idempotency path.
-NB3-specific output controls are maintained separately. Folder names are limited to 100 characters in the input
+Other Nano Banana 3 output controls go in `imageGenerationOptions`, whose enums come from the registry
+`generationControls`. Folder names are limited to 100 characters in the input
 schema, with the shared service also enforcing its 100 UTF-16 code-unit limit.
 
 `get_generation` and `get_download_links` return layer/SVG files as additional `outputs` with `role`, `layerIndex`,
