@@ -159,8 +159,9 @@ def validate_gemini_options(item, body):
 
 
 def validate_layer_decomposition(item, body):
-    """Seedream 5.5 layer decomposition (`imageLayers`): one source image in, a base image and up to 99 layers out, with
-    optional rich-text OCR. The provider returns transparent PNG layers itself, so a background choice is refused."""
+    """Layer decomposition (`imageLayers`) within the model's `layerDecomposition` limits: Seedream 5.5 takes one source
+    image and returns a base image and up to 99 layers with optional rich-text OCR; Nano Banana 3 returns 3-6 prompt-driven
+    raster layers. The provider returns transparent PNG layers itself, so a background choice is refused."""
     options = body.get('imageLayers')
     if options is None:
         return None

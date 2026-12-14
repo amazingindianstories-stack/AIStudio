@@ -46,7 +46,8 @@ class Generation(models.Model):
     submission_input = models.JSONField(null=True)
     # The validated result of a text job (kind 'text'), e.g. a board's AI sticky notes; null for media.
     output = models.JSONField(null=True)
-    # Seedream 5.5 layer decomposition: [{url, zIndex, width, height, boundingBox, textRecognition?}], base image in `url`.
+    # Layer decomposition (Seedream 5.5, Nano Banana 3): [{url, zIndex, width?, height?, boundingBox?, textRecognition?}],
+    # base image in `url`. Nano Banana 3 SVG_LAYERING stores one {url, mimeType 'image/svg+xml', label, zIndex} entry.
     layers = models.JSONField(null=True)
     # Set (epoch ms) when the stored master of a succeeded row was verified absent and unrecoverable. The row keeps its
     # status, cost and name; the library shows a "File missing" tile and downloads/exports skip it.
