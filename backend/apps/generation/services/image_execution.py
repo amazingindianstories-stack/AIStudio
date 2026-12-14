@@ -284,10 +284,33 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
         if reconciled is not None:
             cost, basis = reconciled, 'reconciled'
     else:
-        assembled = assemble()
-        size = '4K' if resolution == '4K' else '2K' if resolution in ('2K', '1080p') else '1K'
-        payload = {'assembled': assembled, 'aspectRatio': ratio, 'imageSize': size, 'modelDisplay': model, 'seed': seed}
-        count = bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1
+        options = getattr(item, 'submission_input', None) or {}
+        task = options.get('task')
+        mask_edit = options.get('maskEdit')
+        layers_opt = options.get('layers')
+        if task == 'UPSCALE':
+            # Direct UPSCALE forbids any text prompt; pass only the source image(s).
+            if not references:
+                raise ValueError('UPSCALE requires a source reference image.')
+            raw_images = [deps.storage().read_as_base64(ref) for ref in references]
+            size = resolution if resolution in ('2K', '4K', '8K') else '2K'
+            payload = {'assembled': {'groups': [{'header': '', 'images': raw_images}], 'instruction': ''},
+                       'imageSize': size, 'modelDisplay': model, 'task': 'UPSCALE'}
+            count = 1
+        else:
+            assembled = assemble()
+            size = '8K' if resolution == '8K' else '4K' if resolution == '4K' else '2K' if resolution in ('2K', '1080p') else '1K'
+            payload = {'assembled': assembled, 'aspectRatio': ratio, 'imageSize': size, 'modelDisplay': model, 'seed': seed}
+            if mask_edit:
+                payload['maskEdit'] = {
+                    'baseImage': deps.storage().read_as_base64(mask_edit['baseImage']),
+                    'mask': deps.storage().read_as_base64(mask_edit['mask']),
+                }
+            if task:
+                payload['task'] = task
+            if layers_opt:
+                payload['layers'] = layers_opt
+            count = 1 if (mask_edit or task or layers_opt) else (bounded_best_of(env.get('FACE_BEST_OF'), size) if assembled.get('judgeFace') else 1)
         responses = []
         if count > 1:
             with deps.temporary_directory(prefix='veevee-best-of-') as directory:
@@ -324,11 +347,25 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
             result = deps.gemini_generate(payload, signal=signal, env=env)
             responses.append(result.get('responseBytes'))
             encoded, mime = result['base64'], result['mimeType']
-        if env.get('POST_CRISPEN') == '1':
+            if result.get('svgBase64'):
+                signal.check()
+                svg_bytes = base64.b64decode(result['svgBase64'], validate=True)
+                svg_url = deps.storage().upload_buffer(svg_bytes, f'generations/{identifier}/layers/{uuid4().hex}.svg', 'svg')
+                layers = [{'url': svg_url, 'mimeType': 'image/svg+xml', 'label': 'Editable SVG', 'zIndex': 0}]
+            elif result.get('layers'):
+                layer_items = [{'content': base64.b64decode(layer['base64'], validate=True), 'zIndex': layer.get('zIndex', idx)}
+                               for idx, layer in enumerate(result['layers'])]
+                layers = store_layers(deps, identifier, layer_items, signal)
+                if layers_opt:
+                    pricing = deps.pricing if deps.pricing is not None else deps.read_pricing()
+                    cost = compute_cost({'model': model, 'resolution': size, 'submissionInput': {'layers': layers_opt},
+                                         'outputImages': 1 + len(layers)}, pricing)
+        if env.get('POST_CRISPEN') == '1' and 'svg' not in mime:
             signal.check()
             sharpened = deps.crispen(mime, encoded)
             encoded, mime = sharpened['data'], sharpened['mimeType']
-        saved = save(base64.b64decode(encoded, validate=True), 'jpg' if 'jpeg' in mime else 'png')
+        ext = 'svg' if 'svg' in mime else 'jpg' if 'jpeg' in mime else 'png'
+        saved = save(base64.b64decode(encoded, validate=True), ext)
         gemini_logger.info(json.dumps({'event': 'gemini_image_finished', 'version': 1, 'generationId': identifier, 'model': model,
             'imageSize': size, 'aspectRatio': ratio, 'responseBytes': responses, 'width': saved.get('width'),
             'height': saved.get('height')}))

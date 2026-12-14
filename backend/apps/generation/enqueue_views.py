@@ -2,6 +2,7 @@ from django.conf import settings
 from apps.authentication.session import lookup
 from apps.canvas.views import node_route, reply, failure, body
 from apps.common.leases import now_ms
+from .model_registry import capability
 from .models import Generation
 from .serialization import generation_item
 from .providers import magnific
@@ -101,8 +102,10 @@ def upscale_status(request):
         row = Generation.objects.filter(pk=identifier).first()
         if row is None: return reply(request,{'error':'Generation not found.'},404)
         if str(row.user_id) != str(user.id) and user.role != 'admin': return reply(request,{'error':'FORBIDDEN'},403)
-        if row.model not in magnific.MODELS or row.kind != 'image':
-            return reply(request,{'error':'Generation is not a Magnific job.'},400)
+        if row.kind != 'image' or (row.model not in magnific.MODELS and not capability(row.model, 'upscaleResolutions', None)):
+            return reply(request,{'error':'Generation is not an image upscale job.'},400)
+        if row.model not in magnific.MODELS:
+            return no_store(request, generation_item(row))
         if str(row.user_id) != str(user.id) and user.role != 'admin': return reply(request,{'error':'FORBIDDEN'},403)
         if settings.LOCAL_DATA_MODE == 'read_only_viewer' or not row.task_id or row.status in ('succeeded','failed','cancelled'): return no_store(request,generation_item(row))
         try:

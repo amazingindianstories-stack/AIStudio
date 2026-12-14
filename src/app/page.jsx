@@ -14,6 +14,7 @@ import { ConversationPanel } from "@/components/ConversationPanel";
 import { PromptComposer } from "@/components/PromptComposer";
 import { HistoryPanel } from "@/components/HistoryPanel";
 import { DetailModal } from "@/components/DetailModal";
+import { MaskEditorModal } from "@/components/MaskEditorModal";
 import { AssetLibrary } from "@/components/AssetLibrary";
 import { PortraitGallery } from "@/components/PortraitGallery";
 import { startFreezeWatchdog, stopFreezeWatchdog } from "@/lib/freeze-watchdog";
@@ -286,6 +287,7 @@ export default function Page() {
         </AnimatePresence>
 
         <DetailModal />
+        <MaskEditorModal />
         <AssetLibrary />
         <PortraitGallery />
       </div>

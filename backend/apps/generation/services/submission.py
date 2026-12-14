@@ -20,14 +20,14 @@ from apps.media.images import save_reference_images
 from apps.media.storage import get_storage, MediaTooLargeError
 from apps.media.uploads import UploadError
 from ..cost_basis import user_price
-from ..model_registry import model_definition
+from ..model_registry import model_definition, capability
 from ..models import Generation
 from ..references import resolve_submission_references, InvalidReference
 from ..serialization import camel, generation_item
 from . import enqueue
 from .deadline import with_queue_execution_deadline, QueueExecutionCapacityError
 from .paid_guard import PaidBudgetHold
-from .pricing import read_pricing
+from .pricing import read_pricing, compute_cost
 from .upscale_validation import validate_upscale_request, validate_source, inspect_image, aspect_ratio, validate_output_area, InvalidUpscaleRequest, MAX_BYTES
 from .upscale_validation import validate_video_upscale_request, inspect_video_source, video_source_key, video_upscale_cost, validate_prores_size
 
@@ -338,6 +338,8 @@ def submit_upscale(actor, body, *, origin, idempotency_key=None, created_by=None
         data = resolve_submission_references(body, actor.id)
         if 'video' in data:
             return video_upscale(actor, data, origin, **agent)
+        if capability(data.get('model'), 'upscaleResolutions', None):
+            return direct_image_upscale(actor, data, origin, **agent)
         validated = validate_upscale_request(data)
         enqueue.refuse_unavailable(validated['model'], 'upscale')
         validate_source(data['image'], origin)
@@ -390,6 +392,52 @@ def submit_upscale(actor, body, *, origin, idempotency_key=None, created_by=None
             raise Refused(429, {'error': 'MEDIA_READ_CAPACITY_BUSY'}, headers={'Retry-After': '1'}) from None
         if isinstance(error, (InvalidUpscaleRequest, MediaTooLargeError)):
             raise invalid(error) from None
+        raise Refused(500, {'error': 'Failed to start upscale generation.'}) from None
+
+
+def direct_image_upscale(actor, data, origin, *, submitted=None, key=None, created_by=None, admit=None, source_id=None):
+    """Queue a synchronous direct UPSCALE job (e.g., Nano Banana 3) through the standard image executor."""
+    definition = model_definition(data.get('model'))
+    model = definition['name']
+    enqueue.refuse_unavailable(model, 'image')
+    if not isinstance(data.get('image'), str) or not data['image'].strip():
+        raise InvalidUpscaleRequest('Image source is required.')
+    validate_source(data['image'], origin)
+    params = data.get('params') if isinstance(data.get('params'), dict) else {}
+    resolutions = capability(model, 'upscaleResolutions', [])
+    target = params.get('resolution') or '2K'
+    if target not in resolutions:
+        raise InvalidUpscaleRequest(f'{model} upscale resolution must be one of {", ".join(resolutions)} (got {target!r}).')
+    identifier, now = uuid.uuid4(), now_ms()
+    try:
+        source = with_queue_execution_deadline(
+            lambda signal: get_storage().read_as_base64(data['image'], max_bytes=MAX_BYTES), timeout_ms=15000)
+        meta = inspect_image(source['data'], source['mimeType'])['meta']
+        cost = compute_cost({'model': model, 'resolution': target, 'hasReferenceImage': True}, read_pricing())
+        data_uri = f"data:{source['mimeType'].lower()};base64,{source['data']}"
+        references = save_reference_images([data_uri], str(identifier))
+        item = dict(id=str(identifier), kind='image', status='queued', prompt=f'Upscale ({target})',
+                    model=model, aspectRatio=aspect_ratio(meta['width'], meta['height']), resolution=target,
+                    referenceImages=references, userId=str(actor.id), costCents=cost, costBasis='estimated',
+                    createdAt=now, updatedAt=now)
+        for name in ('projectId', 'folderId'):
+            if truthy(data.get(name)):
+                item[name] = data[name]
+        intent, created = persist_upscale(
+            actor, {**item, 'submissionInput': with_source({'task': 'UPSCALE'}, source_id)},
+            submitted, key=key, origin=created_by, admit=admit)
+        if created:
+            log_activity(actor.id, 'generate', {'id': str(identifier), 'kind': 'image', 'model': model, 'costCents': cost})
+        return generation_item(intent)
+    except (AdmissionRefused, PaidBudgetHold):
+        raise
+    except idempotency.OrganizationError as error:
+        raise receipt_refused(error) from None
+    except QueueExecutionCapacityError:
+        raise Refused(429, {'error': 'MEDIA_READ_CAPACITY_BUSY'}, headers={'Retry-After': '1'}) from None
+    except (InvalidUpscaleRequest, MediaTooLargeError) as error:
+        raise invalid(error) from None
+    except Exception:
         raise Refused(500, {'error': 'Failed to start upscale generation.'}) from None
 
 

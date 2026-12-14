@@ -37,6 +37,9 @@ import {
   imageQualitiesForModel,
   imageBackgroundsForModel,
   imageLayersRequest,
+  supportsMaskEditing,
+  supportsSvgLayering,
+  upscaleResolutionsForModel,
   imageQualityFor,
   imageBackgroundFor,
   DEFAULT_IMAGE_QUALITY,
@@ -535,6 +538,9 @@ export const useStore = create((set, get) => ({
   imageQuality: DEFAULT_IMAGE_QUALITY,
   imageBackground: DEFAULT_IMAGE_BACKGROUND,
   imageLayers: { enabled: false, maxImages: 30, textRecognition: false },
+  imageTask: null,
+  imageMask: null,
+  maskEditorTarget: null,
   // The Agents chat's LLM and thinking level (agent-model.js); setAgentModel clamps the level.
   agentModel: DEFAULT_AGENT_MODEL,
   agentThinking: DEFAULT_AGENT_THINKING,
@@ -801,7 +807,11 @@ export const useStore = create((set, get) => ({
     bitrateMode: bitrateMode === "standard" ? "standard" : "high",
   }),
   setImageQuality: (imageQuality) => set((s) => ({ imageQuality: imageQualityFor(s.model, imageQuality) })),
-  setImageLayers: (patch) => set((s) => ({ imageLayers: { ...s.imageLayers, ...patch } })),
+  setImageLayers: (patch) => set((s) => ({ imageLayers: { ...s.imageLayers, ...patch }, ...(patch.enabled ? { imageTask: null } : {}) })),
+  setImageTask: (imageTask) => set((s) => ({ imageTask, ...(imageTask ? { imageLayers: { ...s.imageLayers, enabled: false } } : {}) })),
+  setImageMask: (imageMask) => set({ imageMask }),
+  openMaskEditor: (maskEditorTarget) => set({ maskEditorTarget }),
+  closeMaskEditor: () => set({ maskEditorTarget: null }),
   setImageBackground: (imageBackground) => set((s) => ({ imageBackground: imageBackgroundFor(s.model, imageBackground) })),
   setAgentModel: (model) => set((s) => {
     const agent = agentModel(model) ? model : DEFAULT_AGENT_MODEL;
@@ -1325,6 +1335,12 @@ export const useStore = create((set, get) => ({
       ...(s.mode === "image" && imageLayersRequest(s.model, s.imageLayers)
         ? { imageLayers: imageLayersRequest(s.model, s.imageLayers), imageBackground: undefined }
         : {}),
+      ...(s.mode === "image" && s.imageTask && supportsSvgLayering(s.model)
+        ? { imageTask: s.imageTask }
+        : {}),
+      ...(s.mode === "image" && s.imageMask && supportsMaskEditing(s.model)
+        ? { imageMask: s.imageMask }
+        : {}),
       videoTaskMode,
       // Only ever non-null when regenerateWithSameSeed set it deliberately —
       // the enqueue route re-checks config.supportsSeed itself and drops it
@@ -1382,7 +1398,7 @@ export const useStore = create((set, get) => ({
             referenceIds: referenceIdsFor(s), referenceKinds: s.referenceKinds, referenceLabels: s.referenceLabels,
             referenceTags: s.referenceTags, referenceVideos: s.referenceVideos, referenceAudios: s.referenceAudios,
             videoNotes: s.videoNotes, audioNotes: s.audioNotes }), referenceReorderUndo: null,
-            seed: null, continuationFrame: null, firstFrame: null, lastFrame: null, firstFrameMode: false });
+            seed: null, continuationFrame: null, firstFrame: null, lastFrame: null, firstFrameMode: false, imageMask: null });
           // The server coordinator owns execution. The live feed/history
           // resync is the only client-side recovery path.
           created.push(item);
@@ -1476,13 +1492,16 @@ export const useStore = create((set, get) => ({
           ? s.upscalerImage
           : s.upscalerImage.url || s.upscalerImage.data;
 
+      const directUpscale = upscaleResolutionsForModel(s.upscalerParams.model);
       const res = await apiFetchRetryBusy("/api/generate/upscale", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           image: rawImage,
           model: s.upscalerParams.model,
-          params: magnificParamsForModel(s.upscalerParams.model, s.upscalerParams),
+          params: directUpscale.length > 0
+            ? { resolution: directUpscale.includes(s.upscalerParams.resolution) ? s.upscalerParams.resolution : directUpscale[0] }
+            : magnificParamsForModel(s.upscalerParams.model, s.upscalerParams),
           projectId: s.activeProjectId ?? undefined,
           folderId: (s.activeFolderId && s.activeFolderId !== UNSORTED) ? s.activeFolderId : undefined,
         }),

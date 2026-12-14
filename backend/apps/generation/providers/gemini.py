@@ -36,10 +36,29 @@ def endpoint(display=None, env=None):
     return google_genai.model_url(definition(display)['providerModelId'], env=env)
 
 
-def build_parts(assembled, display=None):
+def build_parts(assembled, display=None, *, mask_edit=None, task=None, layers=None):
     from apps.generation.prompting.shot_spec import build_cast_policy
     groups = assembled['groups']
     count = sum(len(group['images']) for group in groups)
+    if task == 'UPSCALE':
+        # Direct UPSCALE forbids any text prompt (HTTP 400 INVALID_ARGUMENT).
+        if count < 1 or count > MAX_IMAGES:
+            raise ValueError(f'{display or DEFAULT_MODEL} UPSCALE requires 1 to {MAX_IMAGES} input images (got {count}).')
+        return [{'inlineData': {'mimeType': image['mimeType'], 'data': image['data']}}
+                for group in groups for image in group['images']]
+    if mask_edit:
+        if count + 2 > MAX_IMAGES:
+            raise ValueError(f'Too many reference images: {count + 2}. {display or DEFAULT_MODEL} accepts at most {MAX_IMAGES} images per prompt.')
+        base, mask = mask_edit['baseImage'], mask_edit['mask']
+        parts = [
+            {'inlineData': {'mimeType': base['mimeType'], 'data': base['data']}, 'imageMetadata': {'referenceType': 'BASE_IMAGE'}},
+            {'inlineData': {'mimeType': mask['mimeType'], 'data': mask['data']}, 'imageMetadata': {'referenceType': 'MASK'}},
+        ]
+        for group in groups:
+            parts.append({'text': group['header']})
+            parts.extend({'inlineData': {'mimeType': image['mimeType'], 'data': image['data']}} for image in group['images'])
+        parts.append({'text': assembled['instruction']})
+        return parts
     if count > MAX_IMAGES:
         raise ValueError(f'Too many reference images: {count}. {display or DEFAULT_MODEL} accepts at most {MAX_IMAGES} images per prompt — remove {count - MAX_IMAGES}.')
     budget, parts, identity = MAX_IMAGES - count, [], False
@@ -55,6 +74,11 @@ def build_parts(assembled, display=None):
     instruction = assembled['instruction']
     shot = assembled.get('shotInstruction')
     parts.append({'text': shot if shot is not None else 'SCENE: ' + instruction if groups else instruction})
+    if layers:
+        requested = layers.get('maxImages') or 4
+        parts.append({'text': (f'Decompose this composition into {requested} separate full-canvas transparent RGBA PNG '
+                               'layers (Layer 0: clean inpainted background; subsequent layers: isolated foreground '
+                               'objects, graphics, and text). Return each layer as a separate image.')})
     cast = build_cast_policy(instruction, identity)
     if cast:
         parts.append({'text': cast})
@@ -79,12 +103,27 @@ def retry_delay_ms(text):
 
 
 def build_payload(input, env=None):
-    config = {'responseModalities': ['TEXT', 'IMAGE'],
-              'imageConfig': {'aspectRatio': input.get('aspectRatio') or '1:1', 'imageSize': input.get('imageSize') or '1K'}}
+    task = input.get('task')
+    mask_edit = input.get('maskEdit')
+    layers = input.get('layers')
+    if mask_edit:
+        # Hard mask editing pins output dimensions to BASE_IMAGE; imageSize/aspectRatio are omitted.
+        image_config = {'imageOutputOptions': {'mimeType': 'image/png'}}
+    elif task == 'UPSCALE':
+        image_config = {'task': 'UPSCALE', 'imageSize': input.get('imageSize') or '2K'}
+    elif task == 'SVG_LAYERING':
+        image_config = {'task': 'SVG_LAYERING', 'aspectRatio': input.get('aspectRatio') or '1:1',
+                        'imageSize': input.get('imageSize') or '2K'}
+    else:
+        image_config = {'aspectRatio': input.get('aspectRatio') or '1:1', 'imageSize': input.get('imageSize') or '1K'}
+        if layers:
+            image_config['background'] = 'transparent'
+    config = {'responseModalities': ['TEXT', 'IMAGE'], 'imageConfig': image_config}
     model = definition(input.get('modelDisplay'))
     if type(input.get('seed')) in (int, float) and not (model['providerModelId'] in VERTEX_NO_SEED and google_genai.is_vertex(env)):
         config['seed'] = input['seed']
-    return {'contents': [{'role': 'user', 'parts': build_parts(input['assembled'], model['name'])}], 'generationConfig': config}
+    parts = build_parts(input['assembled'], model['name'], mask_edit=mask_edit, task=task, layers=layers)
+    return {'contents': [{'role': 'user', 'parts': parts}], 'generationConfig': config}
 
 
 # Rate limit and overload reject the request before any generation, so nothing was billed.
@@ -115,12 +154,33 @@ def generate_image(input, *, transport=None, env=None, signal=None):
         raise error
     result = response.json()
     candidate = (result.get('candidates') or [{}])[0]
-    image = final_image((candidate.get('content') or {}).get('parts') or [])
-    if not image:
+    parts = (candidate.get('content') or {}).get('parts') or []
+    images = all_images(parts)
+    if not images:
         # A 200 is billed; never re-submit it automatically.
         raise ProviderError(f"Gemini returned no image ({candidate.get('finishReason') or 'no candidates'}).",
                             provider_response=no_image_record(result, candidate))
+    if input.get('task') == 'SVG_LAYERING':
+        svg = next((img for img in images if 'svg' in (img.get('mimeType') or '').lower()), None)
+        raster = next((img for img in reversed(images) if 'svg' not in (img.get('mimeType') or '').lower()), None)
+        primary = raster or svg
+        return {'base64': primary['data'], 'mimeType': primary.get('mimeType') or 'image/png',
+                **({'svgBase64': svg['data']} if svg and raster else {}),
+                'responseBytes': len(response.body)}
+    if input.get('layers') and len(images) > 1:
+        base, extra = images[0], images[1:]
+        return {'base64': base['data'], 'mimeType': base.get('mimeType') or 'image/png',
+                'layers': [{'base64': img['data'], 'mimeType': img.get('mimeType') or 'image/png', 'zIndex': idx}
+                           for idx, img in enumerate(extra)],
+                'responseBytes': len(response.body)}
+    image = images[-1]
     return {'base64': image['data'], 'mimeType': image.get('mimeType') or 'image/png', 'responseBytes': len(response.body)}
+
+
+def all_images(parts):
+    """All non-thought inlineData image/SVG parts in response order."""
+    return [part['inlineData'] for part in parts if isinstance(part, dict) and not part.get('thought')
+            and isinstance(part.get('inlineData'), dict) and part['inlineData'].get('data')]
 
 
 def final_image(parts):
@@ -131,8 +191,7 @@ def final_image(parts):
     a 1584x672 thought image, then 3168x1344; 2.1 4K 3:4 sent 896x1200, then 3584x4800). A thought image is never the
     output, so a response holding only thought images has no image. One job asks for one image; if a response ever
     holds several answer images, the last is the model's final one."""
-    images = [part['inlineData'] for part in parts if isinstance(part, dict) and not part.get('thought')
-              and isinstance(part.get('inlineData'), dict) and part['inlineData'].get('data')]
+    images = all_images(parts)
     return images[-1] if images else None
 
 

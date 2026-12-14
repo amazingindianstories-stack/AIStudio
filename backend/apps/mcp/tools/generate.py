@@ -24,7 +24,8 @@ GLOBAL = 'global'
 DEFAULT_MODELS = {'image': 'nano-banana-2-1', 'video': 'seedance-25'}
 SEED = {'type': 'integer', 'minimum': 0, 'maximum': 4294967295, 'description': 'Only for models whose inputs list seed.'}
 # MCP argument -> shared request field, for plain values.
-FIELDS = {'image': {'prompt': 'prompt', 'aspectRatio': 'aspectRatio', 'resolution': 'resolution', 'seed': 'seed'},
+FIELDS = {'image': {'prompt': 'prompt', 'aspectRatio': 'aspectRatio', 'resolution': 'resolution', 'seed': 'seed',
+                    'task': 'imageTask', 'layers': 'imageLayers'},
           'video': {'prompt': 'prompt', 'aspectRatio': 'aspectRatio', 'resolution': 'resolution', 'seed': 'seed',
                     'durationSeconds': 'duration', 'generateAudio': 'generateAudio', 'draft': 'draftMode',
                     'bitrateMode': 'bitrateMode', 'mode': 'videoTaskMode'}}
@@ -73,6 +74,11 @@ def image_schema():
         'resolution': {'enum': union(models, 'resolutions'), 'description': 'Per-model values in list_models.'},
         'seed': SEED,
         'referenceIds': references(max((m.get('capabilities', {}).get('maxReferenceImages', 0) for m in models), default=0), 'image'),
+        'task': {'enum': ['SVG_LAYERING'], 'description': 'Optional specialized task for models that support svgLayering.'},
+        'layers': obj({'maxImages': {'type': 'integer', 'minimum': 2, 'maximum': 100}},
+                      description='Optional raster layer decomposition for models that support layerDecomposition.'),
+        'baseImageId': {**UUID, 'description': 'Base image generation or upload id for hard mask editing (requires maskImageId).'},
+        'maskImageId': {**UUID, 'description': 'Binary PNG mask generation or upload id for hard mask editing (requires baseImageId).'},
         **LOCATION, **paid.PAID_CONTROLS}, ('prompt',))
 
 
@@ -220,6 +226,12 @@ def prepare(kind):
             if values.get(name):
                 urls = reference_urls(principal.user, [values[name]] if single else values[name], wanted, name)
                 body[field] = urls[0] if single else urls
+        if kind == 'image' and (values.get('baseImageId') or values.get('maskImageId')):
+            if not (values.get('baseImageId') and values.get('maskImageId')):
+                raise errors.ToolError(errors.INVALID_INPUT, 'Hard mask editing requires both baseImageId and maskImageId.')
+            base_url = reference_urls(principal.user, [values['baseImageId'].lower()], 'image', 'baseImageId')[0]
+            mask_url = reference_urls(principal.user, [values['maskImageId'].lower()], 'image', 'maskImageId')[0]
+            body['imageMask'] = {'baseImage': base_url, 'mask': mask_url}
         cost = submission.quote_generation(principal.user, kind, body)['priceCents']
         return paid.Priced(canonical=values, body=body, cost_cents=cost, summary=summary(kind, model, values),
                            submit=lambda user, request, **options: submission.submit_generation(user, kind, request, **options))

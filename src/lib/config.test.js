@@ -23,6 +23,11 @@ import {
   supportsAudio,
   supportsDraftMode,
   supportsBitrateMode,
+  supportsMaskEditing,
+  supportsSvgLayering,
+  upscaleResolutionsForModel,
+  imageUpscaleModels,
+  imageLayersRequest,
   supportsFirstFrameContinuation,
   supportsFirstLastFrame,
   supportsSeed,
@@ -567,4 +572,15 @@ test("a model switch keeps a valid ratio and resolution and clamps an invalid on
     assert.ok(aspectRatiosForModel(name, "image").includes(aspectRatio), name);
     assert.ok(resolutionsForModel(name, "image").includes(resolution), name);
   }
+});
+
+test("Nano Banana 3 exposes capability-driven mask editing, upscale resolutions, and layering", () => {
+  assert.equal(supportsMaskEditing("Nano Banana 3"), true);
+  assert.equal(supportsMaskEditing("Nano Banana 2.1"), false);
+  assert.equal(supportsSvgLayering("Nano Banana 3"), true);
+  assert.equal(supportsSvgLayering("Nano Banana 2.1"), false);
+  assert.deepEqual(upscaleResolutionsForModel("Nano Banana 3"), ["2K", "4K", "8K"]);
+  assert.deepEqual(upscaleResolutionsForModel("Nano Banana 2.1"), []);
+  assert.ok(imageUpscaleModels(null).some((m) => m.name === "Nano Banana 3"));
+  assert.deepEqual(imageLayersRequest("Nano Banana 3", { enabled: true, maxImages: 30, textRecognition: true }), { maxImages: 6 });
 });

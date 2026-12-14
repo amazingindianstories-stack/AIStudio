@@ -15,6 +15,7 @@ import {
   MAGNIFIC_VIDEO_RESOLUTIONS,
 } from "@/lib/magnific-ui";
 import { cn } from "@/lib/utils";
+import { upscaleResolutionsForModel } from "@/lib/config";
 import { Dropdown, MenuItem } from "./Dropdown";
 
 /**
@@ -150,6 +151,23 @@ const CREATIVE_SLIDERS = [
 /** The controls of the chosen image upscaler. */
 export function ImageUpscaleSettings({ model, params, setParam }) {
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const directResolutions = upscaleResolutionsForModel(model);
+  if (directResolutions.length > 0) {
+    const selected = directResolutions.includes(params.resolution) ? params.resolution : directResolutions[0];
+    return (
+      <div className="space-y-2 rounded-xl border border-line bg-ink-900/40 p-3">
+        <Steps
+          label="Target Resolution"
+          values={directResolutions}
+          value={selected}
+          onChange={(v) => setParam("resolution", v)}
+        />
+        <p className="text-[11px] leading-snug text-white/55">
+          Direct upsampling preserves composition and aspect ratio without generative edits. 8K requires at least a 2K source image.
+        </p>
+      </div>
+    );
+  }
   if (model === "Magnific Creative") {
     return (
       <>
