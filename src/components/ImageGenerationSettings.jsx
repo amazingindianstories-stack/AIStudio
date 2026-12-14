@@ -13,7 +13,7 @@ export function ImageGenerationSettings({ s }) {
   const names = { textAndImage: "Text + images", image: "Images", off: "Off", web: "Web", webAndImage: "Web + images", auto: "Auto", png: "PNG", jpeg: "JPEG", MINIMAL: "Minimal", MEDIUM: "Medium", HIGH: "High", ALLOW_ALL: "Allow all", ALLOW_ADULT: "Adults", ALLOW_NONE: "None", ALLOW_PROMINENT_PEOPLE: "Allow", BLOCK_PROMINENT_PEOPLE: "Block", MEDIA_RESOLUTION_LOW: "Low", MEDIA_RESOLUTION_MEDIUM: "Medium", MEDIA_RESOLUTION_HIGH: "High", MEDIA_RESOLUTION_ULTRA_HIGH: "Ultra high" };
   const select = (key) => <label key={key} className="flex items-center justify-between gap-2 text-xs text-white/65">
     {labels[key]}<select aria-label={labels[key]} value={values[key] || ""} onChange={(e) => update({ [key]: e.target.value || undefined })} className="max-w-40 rounded-lg bg-ink-700 px-2 py-1 ring-1 ring-line">
-      <option value="">Default</option>{controls[key].map((value) => <option key={value} value={value} disabled={key === "format" && value === "jpeg" && s.imageBackground === "transparent"}>{names[value] || value}</option>)}
+      <option value="">{key === "format" ? "Default (PNG)" : "Default"}</option>{controls[key].map((value) => <option key={value} value={value} disabled={key === "format" && value === "jpeg" && s.imageBackground === "transparent"}>{names[value] || value}</option>)}
     </select>
   </label>;
   const primary = ["thinkingLevel", "search", "format"];

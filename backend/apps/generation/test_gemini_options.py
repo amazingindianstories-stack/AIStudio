@@ -2,6 +2,7 @@
 import json
 import unittest
 from apps.integrations.transport import HttpResult
+from apps.generation.model_registry import capability
 from apps.generation.providers import gemini
 from apps.generation.providers.gemini_options import options_for, grounding_sources, grounding_supports, search_entry_point
 from apps.generation.services.pricing import compute_cost
@@ -31,7 +32,7 @@ class GeminiOptionsTests(unittest.TestCase):
 
     def test_default_payload_has_no_new_controls(self):
         self.assertEqual(self.payload()['generationConfig'], {'responseModalities': ['TEXT', 'IMAGE'],
-            'imageConfig': {'aspectRatio': '1:1', 'imageSize': '1K'}})
+            'imageConfig': {'aspectRatio': '1:1', 'imageSize': '1K', 'imageOutputOptions': {'mimeType': 'image/png'}}})
         old = gemini.build_payload({'modelDisplay': 'Nano Banana Pro', 'assembled': {'groups': [], 'instruction': 'A teapot'}})
         self.assertNotIn('tools', old)
         self.assertNotIn('thinkingConfig', old['generationConfig'])
@@ -69,6 +70,28 @@ class GeminiOptionsTests(unittest.TestCase):
         self.assertEqual(config['imageConfig']['personGeneration'], 'ALLOW_ADULT')
         self.assertEqual(config['imageConfig']['prominentPeople'], 'BLOCK_PROMINENT_PEOPLE')
         self.assertEqual(config['imageConfig']['imageOutputOptions'], {'mimeType': 'image/jpeg', 'compressionQuality': 91})
+
+    def test_png_is_the_default_output_format(self):
+        output = lambda **body: self.payload(**body)['generationConfig']['imageConfig'].get('imageOutputOptions')
+        self.assertEqual(output(), {'mimeType': 'image/png'})
+        self.assertEqual(output(imageGenerationOptions={'thinkingLevel': 'HIGH'}), {'mimeType': 'image/png'})
+        self.assertEqual(output(imageGenerationOptions={'format': 'png'}), {'mimeType': 'image/png'})
+        self.assertEqual(output(imageBackground='transparent'), {'mimeType': 'image/png'})
+        self.assertEqual(output(imageGenerationOptions={'format': 'jpeg'}), {'mimeType': 'image/jpeg'})
+        self.assertIsNone(output(imageGenerationOptions={'format': 'auto'}))
+
+    def test_png_default_leaves_other_gemini_models_and_tasks_alone(self):
+        image = {'mimeType': 'image/png', 'data': 'x'}
+        base = {'assembled': {'groups': [{'tag': '@img1', 'header': 'REFERENCE @img1', 'images': [image], 'identity': False, 'tiles': []}],
+                              'instruction': 'A teapot'}, 'options': {}}
+        env = {'GOOGLE_GENAI_BACKEND': 'vertex'}
+        for task in ('UPSCALE', 'SVG_LAYERING'):
+            config = gemini.build_payload({**base, 'modelDisplay': MODEL, 'task': task}, env=env)['generationConfig']
+            self.assertNotIn('imageOutputOptions', config['imageConfig'])
+        other = next(name for name in ('Nano Banana Pro', 'Nano Banana 2.1')
+                     if not capability(name, 'generationControls', None))
+        config = gemini.build_payload({**base, 'modelDisplay': other}, env=env)['generationConfig']
+        self.assertNotIn('imageOutputOptions', config['imageConfig'])
 
     def test_grounding_supports_keep_safe_chunk_indices(self):
         candidate = {'groundingMetadata': {'groundingChunks': [{'web': {'uri': 'javascript:alert(1)'}},
