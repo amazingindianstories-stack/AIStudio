@@ -568,3 +568,79 @@ class ProviderAdapterTests(SimpleTestCase):
         self.assertEqual(magnific.get_upscale_status('task', model='Magnific Precision V2', **options)['generatedUrls'], ['one', 'two'])
         with self.assertRaisesRegex(ProviderError, 'invalid.*image: too small'):
             magnific.submit_upscale({'image': 'x'}, transport=ScriptedTransport(result({'message': 'invalid', 'invalid_params': [{'field': 'image', 'reason': 'too small'}]}, 400)), env={'MAGNIFIC_API_KEY': 'fixture'})
+
+    def test_nano_banana_3_mask_upscale_and_layers_payloads_and_pricing(self):
+        from apps.generation.services.pricing import compute_cost
+        from apps.admin_dashboard.default_pricing import DEFAULT_PRICING
+
+        # Hard mask editing: BASE_IMAGE + MASK metadata, no imageSize/aspectRatio in imageConfig.
+        mask_payload = gemini.build_payload({
+            'modelDisplay': 'Nano Banana 3',
+            'aspectRatio': '16:9',
+            'imageSize': '2K',
+            'assembled': {'groups': [], 'instruction': 'Replace sky with sunset'},
+            'maskEdit': {
+                'baseImage': {'mimeType': 'image/png', 'data': 'BASE64_BASE'},
+                'mask': {'mimeType': 'image/png', 'data': 'BASE64_MASK'},
+            },
+        }, env={'GOOGLE_GENAI_BACKEND': 'vertex', 'GCP_PROJECT_ID': 'proj-123'})
+        parts = mask_payload['contents'][0]['parts']
+        self.assertEqual(parts[0]['imageMetadata'], {'referenceType': 'BASE_IMAGE'})
+        self.assertEqual(parts[1]['imageMetadata'], {'referenceType': 'MASK'})
+        self.assertEqual(parts[2], {'text': 'Replace sky with sunset'})
+        self.assertEqual(mask_payload['generationConfig']['imageConfig'], {'imageOutputOptions': {'mimeType': 'image/png'}})
+
+        # Direct UPSCALE: task UPSCALE, no text prompt in parts.
+        upscale_payload = gemini.build_payload({
+            'modelDisplay': 'Nano Banana 3',
+            'imageSize': '4K',
+            'task': 'UPSCALE',
+            'assembled': {'groups': [{'header': '', 'images': [{'mimeType': 'image/png', 'data': 'SRC'}]}], 'instruction': ''},
+        }, env={'GOOGLE_GENAI_BACKEND': 'vertex', 'GCP_PROJECT_ID': 'proj-123'})
+        self.assertEqual(upscale_payload['generationConfig']['imageConfig'], {'task': 'UPSCALE', 'imageSize': '4K'})
+        self.assertEqual(upscale_payload['contents'][0]['parts'], [{'inlineData': {'mimeType': 'image/png', 'data': 'SRC'}}])
+
+        # SVG_LAYERING: extracts svgBase64 alongside PNG preview.
+        svg_transport = ScriptedTransport(result({
+            'candidates': [{'content': {'parts': [
+                {'inlineData': {'mimeType': 'image/svg+xml', 'data': 'U1ZH'}},
+                {'inlineData': {'mimeType': 'image/png', 'data': 'UE5H'}},
+            ]}}]
+        }))
+        svg_res = gemini.generate_image({
+            'modelDisplay': 'Nano Banana 3',
+            'aspectRatio': '3:4',
+            'imageSize': '2K',
+            'task': 'SVG_LAYERING',
+            'assembled': {'groups': [], 'instruction': 'Event poster'},
+        }, transport=svg_transport, env={'GOOGLE_API_KEY': 'key'})
+        self.assertEqual(svg_res['base64'], 'UE5H')
+        self.assertEqual(svg_res['svgBase64'], 'U1ZH')
+        svg_only = ScriptedTransport(result({'candidates': [{'content': {'parts': [
+            {'inlineData': {'mimeType': 'image/svg+xml', 'data': 'U1ZH'}}]}}]}))
+        with self.assertRaisesRegex(ProviderError, 'no raster preview'):
+            gemini.generate_image({'modelDisplay': 'Nano Banana 3', 'task': 'SVG_LAYERING',
+                                   'assembled': {'groups': [], 'instruction': 'Event poster'}},
+                                  transport=svg_only, env={'GOOGLE_API_KEY': 'key'})
+
+        # Raster layer decomposition: background transparent + extracts multiple layers.
+        layer_transport = ScriptedTransport(result({
+            'candidates': [{'content': {'parts': [
+                {'inlineData': {'mimeType': 'image/png', 'data': 'BG'}},
+                {'inlineData': {'mimeType': 'image/png', 'data': 'L1'}},
+                {'inlineData': {'mimeType': 'image/png', 'data': 'L2'}},
+            ]}}]
+        }))
+        layer_res = gemini.generate_image({
+            'modelDisplay': 'Nano Banana 3',
+            'aspectRatio': '1:1',
+            'imageSize': '1K',
+            'layers': {'maxImages': 4},
+            'assembled': {'groups': [], 'instruction': 'Decompose'},
+        }, transport=layer_transport, env={'GOOGLE_API_KEY': 'key'})
+        self.assertEqual(layer_res['base64'], 'BG')
+        self.assertEqual([l['base64'] for l in layer_res['layers']], ['L1', 'L2'])
+
+        # Pricing: 8K = 35c, 4 decomposed 1K layers = 16c.
+        self.assertEqual(compute_cost({'model': 'Nano Banana 3', 'resolution': '8K'}, DEFAULT_PRICING), 35)
+        self.assertEqual(compute_cost({'model': 'Nano Banana 3', 'resolution': '1K', 'submissionInput': {'layers': {'maxImages': 4}}}, DEFAULT_PRICING), 16)

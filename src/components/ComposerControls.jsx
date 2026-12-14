@@ -11,6 +11,8 @@ import {
   Layers,
   Inbox,
   Volume2,
+  Paintbrush,
+  X,
 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "@/lib/store";
@@ -27,6 +29,8 @@ import {
   imageQualitiesForModel,
   imageBackgroundsForModel,
   imageLayerLimitsForModel,
+  supportsMaskEditing,
+  supportsSvgLayering,
   isExperimentalImageSize,
   resolutionLabel,
   IMAGE_QUALITY_LABELS,
@@ -57,9 +61,12 @@ const COMPOSER_KEYS = [
   "generateAudio",
   "imageBackground",
   "imageLayers",
+  "imageMask",
   "imageQuality",
+  "imageTask",
   "libraryTree",
   "model",
+  "openMaskEditor",
   "projects",
   "referenceImages",
   "referenceVideos",
@@ -75,7 +82,9 @@ const COMPOSER_KEYS = [
   "setGenerateAudio",
   "setImageBackground",
   "setImageLayers",
+  "setImageMask",
   "setImageQuality",
+  "setImageTask",
   "setModel",
   "setResolution",
   "setVideoTaskMode",
@@ -590,24 +599,56 @@ export function ImageOptionsSummary({ s }) {
           <span className="composer-secondary-setting">Transparent</span>
         </>
       )}
+      {s.mode === "image" && s.imageTask === "SVG_LAYERING" && supportsSvgLayering(s.model) && (
+        <>
+          <span className="composer-secondary-setting text-white/35">·</span>
+          <span className="composer-secondary-setting">Layered SVG</span>
+        </>
+      )}
+      {s.mode === "image" && s.imageMask && supportsMaskEditing(s.model) && (
+        <>
+          <span className="composer-secondary-setting text-white/35">·</span>
+          <span className="composer-secondary-setting text-brand">Mask edit</span>
+        </>
+      )}
     </>
   );
 }
 
-/** Seedream 5.5 layer decomposition: one source image in, a base image and transparent layers out, with optional OCR. */
+/** Seedream 5.5 / Nano Banana 3 layer decomposition & SVG_LAYERING output mode. */
 function ImageLayerSettings({ s }) {
   const limits = s.mode === "image" ? imageLayerLimitsForModel(s.model) : null;
-  if (!limits) return null;
+  const svgSupported = s.mode === "image" && supportsSvgLayering(s.model);
+  if (!limits && !svgSupported) return null;
   const layers = s.imageLayers;
+  const options = ["Single image", ...(limits ? ["Layers"] : []), ...(svgSupported ? ["Layered SVG"] : [])];
+  const current = svgSupported && s.imageTask === "SVG_LAYERING"
+    ? "Layered SVG"
+    : limits && layers.enabled
+      ? "Layers"
+      : "Single image";
+  const clampedMax = limits
+    ? Math.min(limits.maxImages, Math.max(limits.minImages, Number(layers.maxImages) || limits.defaultImages))
+    : 4;
   return (
     <div>
       <Segment
         label="Output"
-        options={["Single image", "Layers"]}
-        value={layers.enabled ? "Layers" : "Single image"}
-        onChange={(v) => s.setImageLayers({ enabled: v === "Layers" })}
+        options={options}
+        value={current}
+        onChange={(v) => {
+          if (v === "Layered SVG") {
+            s.setImageTask("SVG_LAYERING");
+          } else if (v === "Layers") {
+            s.setImageTask(null);
+            s.setImageLayers({ enabled: true, maxImages: clampedMax });
+          } else {
+            s.setImageTask(null);
+            s.setImageLayers({ enabled: false });
+          }
+        }}
       />
-      {layers.enabled && (
+      {current === "Layers" && limits && (
         <div className="mt-2 space-y-2">
           <label className="flex items-center gap-2 text-xs text-white/65">
             <span>Max images</span>
@@ -620,18 +661,71 @@ function ImageLayerSettings({ s }) {
               className="w-16 rounded-lg bg-ink-700 px-2 py-1 text-xs ring-1 ring-line"
             />
           </label>
-          <label className="flex items-center gap-2 text-xs text-white/65">
-            <input
-              type="checkbox"
-              checked={layers.textRecognition}
-              onChange={(e) => s.setImageLayers({ textRecognition: e.target.checked })}
-            />
-            <span>Read text layers (OCR)</span>
-          </label>
+          {!limits.promptDriven && (
+            <label className="flex items-center gap-2 text-xs text-white/65">
+              <input
+                type="checkbox"
+                checked={layers.textRecognition}
+                onChange={(e) => s.setImageLayers({ textRecognition: e.target.checked })}
+              />
+              <span>Read text layers (OCR)</span>
+            </label>
+          )}
           <p className="text-[11px] leading-snug text-muted">
-            Attach exactly one source image. Every returned image (base and layers) is billed.
+            {limits.promptDriven
+              ? `Outputs ${limits.minImages}–${limits.maxImages} full-canvas RGBA PNG layers. Every returned layer is billed.`
+              : "Attach exactly one source image. Every returned image (base and layers) is billed."}
           </p>
         </div>
+      )}
+      {current === "Layered SVG" && (
+        <p className="mt-1.5 text-[11px] leading-snug text-muted">
+          Generates an editable SVG with live text and grouped layers alongside a PNG preview.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ImageMaskSettings({ s }) {
+  if (s.mode !== "image" || !supportsMaskEditing(s.model)) return null;
+  if (!s.imageMask && !s.referenceImages?.length) return null;
+  return (
+    <div className="rounded-xl border border-line bg-ink-900/50 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium uppercase tracking-wide text-muted">Mask Edit</span>
+        {s.imageMask ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => s.openMaskEditor({ url: s.imageMask.baseImage, existingMask: s.imageMask.mask })}
+              className="flex items-center gap-1 rounded-lg bg-brand/20 px-2 py-1 text-[11px] font-medium text-brand hover:bg-brand/30"
+            >
+              <Paintbrush className="h-3 w-3" /> Edit mask
+            </button>
+            <button
+              type="button"
+              onClick={() => s.setImageMask(null)}
+              aria-label="Clear mask"
+              className="rounded-lg p-1 text-white/50 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => s.openMaskEditor({ url: s.referenceImages[0] })}
+            className="flex items-center gap-1 rounded-lg bg-ink-700 px-2 py-1 text-[11px] font-medium text-white/80 hover:text-white"
+          >
+            <Paintbrush className="h-3 w-3 text-brand" /> Paint mask on reference
+          </button>
+        )}
+      </div>
+      {s.imageMask && (
+        <p className="mt-1 text-[11px] text-white/60">
+          Hard binary mask attached; output matches base image dimensions.
+        </p>
       )}
     </div>
   );
@@ -642,6 +736,7 @@ export function ImageOptionsSettings({ s }) {
   return (
     <>
       <ImageLayerSettings s={s} />
+      <ImageMaskSettings s={s} />
       {qualities.length > 0 && (
         <div>
           <Segment

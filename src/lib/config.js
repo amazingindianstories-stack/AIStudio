@@ -254,9 +254,33 @@ export function imageBackgroundsForModel(model) {
   return capability(model, "backgrounds", []);
 }
 
-/** Seedream 5.5 layer decomposition limits ({ minImages, maxImages, defaultImages }); null for every other model. */
+/** Seedream 5.5 / Nano Banana 3 layer decomposition limits ({ minImages, maxImages, defaultImages }); null for every other model. */
 export function imageLayerLimitsForModel(model) {
   return capability(model, "layerDecomposition", null);
+}
+
+/** Whether `model` supports hard binary mask editing (BASE_IMAGE + MASK). */
+export function supportsMaskEditing(model) {
+  return Boolean(capability(model, "maskEditing", false));
+}
+
+/** Whether `model` supports layered SVG generation (SVG_LAYERING). */
+export function supportsSvgLayering(model) {
+  return Boolean(capability(model, "svgLayering", false));
+}
+
+/** Supported direct upscale target resolutions (e.g., ["2K", "4K", "8K"]), or [] if unsupported. */
+export function upscaleResolutionsForModel(model) {
+  return capability(model, "upscaleResolutions", []);
+}
+
+/** All offered image upscale models: Magnific upscalers plus image models with direct upscaleResolutions. */
+export function imageUpscaleModels(availableIds) {
+  const magnif = pickerModels(availableIds, "upscale", "image");
+  const direct = availableModels(availableIds).filter(
+    (model) => model.kind === "image" && upscaleResolutionsForModel(model.name).length > 0
+  );
+  return [...magnif, ...direct];
 }
 
 /** The `imageLayers` request value for the composer's layer setting, or null when the model or the setting is off. */
@@ -264,7 +288,7 @@ export function imageLayersRequest(model, layers) {
   const limits = imageLayerLimitsForModel(model);
   if (!limits || !layers?.enabled) return null;
   const maxImages = Math.min(limits.maxImages, Math.max(limits.minImages, Math.round(Number(layers.maxImages)) || limits.defaultImages));
-  return { maxImages, textRecognition: layers.textRecognition === true };
+  return limits.promptDriven ? { maxImages } : { maxImages, textRecognition: layers.textRecognition === true };
 }
 
 export function imageQualityFor(model, value) {

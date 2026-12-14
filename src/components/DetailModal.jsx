@@ -25,6 +25,8 @@ import {
   SkipForward,
   Flag,
   Music,
+  Paintbrush,
+  Maximize2,
 } from "lucide-react";
 import { GenerationFolderCue, GenerationTimestamp } from "./MediaCard";
 import { ViewerMedia } from "./ViewerMedia";
@@ -40,6 +42,9 @@ import {
   supportsFirstFrameContinuation,
   supportsFirstLastFrame,
   supportsVideoReference,
+  pickerModels,
+  supportsMaskEditing,
+  imageUpscaleModels,
 } from "@/lib/config";
 import { canFinalizeDraft } from "@/lib/seedance-finalization";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
@@ -281,7 +286,11 @@ export function DetailModal() {
   const setVideoFrameAsFirstFrame = useStore((s) => s.setVideoFrameAsFirstFrame);
   const setVideoFrameAsLastFrame = useStore((s) => s.setVideoFrameAsLastFrame);
   const model = useStore((s) => s.model);
+  const availableModelIds = useStore((s) => s.availableModelIds);
   const setMode = useStore((s) => s.setMode);
+  const openMaskEditor = useStore((s) => s.openMaskEditor);
+  const setUpscalerImage = useStore((s) => s.setUpscalerImage);
+  const setUpscalerMedia = useStore((s) => s.setUpscalerMedia);
   const removeItem = useStore((s) => s.removeItem);
   const toggleFavorite = useStore((s) => s.toggleFavorite);
   const toggleFlag = useStore((s) => s.toggleFlag);
@@ -687,6 +696,39 @@ export function DetailModal() {
                     >
                       <ImagePlus className="h-4 w-4" /> Use{actionPiece} as reference
                     </button>
+                    {(pickerModels(availableModelIds, "image").some((m) => supportsMaskEditing(m.name)) || imageUpscaleModels(availableModelIds).length > 0) && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {pickerModels(availableModelIds, "image").some((m) => supportsMaskEditing(m.name)) && (
+                          <button
+                            disabled={maintenance}
+                            onClick={() => openMaskEditor({ url: selectedUrl, onApplied: () => setActiveId(null) })}
+                            className="flex items-center justify-center gap-1.5 rounded-xl border border-line bg-white/[0.06] py-2 text-xs font-semibold text-white/85 hover:bg-white/[0.1]"
+                            title={`Paint or upload an edit mask on this${actionPiece || " image"}`}
+                          >
+                            <Paintbrush className="h-3.5 w-3.5 text-brand" /> Edit with mask
+                          </button>
+                        )}
+                        {imageUpscaleModels(availableModelIds).length > 0 && (
+                          <button
+                            disabled={maintenance}
+                            onClick={() => {
+                              setUpscalerMedia("image");
+                              setUpscalerImage({
+                                url: selectedUrl,
+                                name: item.prompt ? item.prompt.slice(0, 50) : "Upscale source",
+                                aspectRatio: item.aspectRatio,
+                              });
+                              setMode("upscale");
+                              setActiveId(null);
+                            }}
+                            className="flex items-center justify-center gap-1.5 rounded-xl border border-line bg-white/[0.06] py-2 text-xs font-semibold text-white/85 hover:bg-white/[0.1]"
+                            title={`Upscale this${actionPiece || " image"}`}
+                          >
+                            <Maximize2 className="h-3.5 w-3.5 text-brand" /> Upscale
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         onClick={async () => {

@@ -45,6 +45,23 @@ class Goal2UploadManifestTests(TransactionTestCase):
             resolve_submission_references({'referenceImages': [{'referenceId': str(video.id)}]}, uuid4())
         self.assertEqual(caught.exception.code, 'UPLOAD_PURPOSE_MISMATCH')
 
+    def test_mask_edit_images_pass_the_same_upload_gate(self):
+        actor = uuid4()
+        row = self.session(actor)
+        canonical = '/api/media/' + row.key
+        result = resolve_submission_references({'imageMask': {'baseImage': {'referenceId': str(row.id)}, 'mask': canonical}}, actor)
+        self.assertEqual(result, {'imageMask': {'baseImage': canonical, 'mask': canonical}})
+        unready = self.session(uuid4(), ready=False)
+        for field in ('baseImage', 'mask'):
+            with self.assertRaises(UploadError) as caught:
+                resolve_submission_references({'imageMask': {'baseImage': canonical, 'mask': canonical,
+                                                             field: '/api/media/' + unready.key}}, actor)
+            self.assertEqual(caught.exception.code, 'UPLOAD_NOT_READY')
+        video = self.session(actor, purpose='video-reference')
+        with self.assertRaises(UploadError) as caught:
+            resolve_submission_references({'imageMask': {'baseImage': '/api/media/' + video.key, 'mask': canonical}}, actor)
+        self.assertEqual(caught.exception.code, 'UPLOAD_PURPOSE_MISMATCH')
+
     def test_not_ready_and_wrong_media_purpose_fail(self):
         actor = uuid4()
         row = self.session(actor, ready=False)

@@ -91,6 +91,16 @@ test("piece manifest preserves original URLs, sorts z-order and distinguishes th
   assert.equal(layeredResultLabel(generationPieces({ ...fixture, layers: [fixture.layers[0]] })), "Background + 1 layer");
 });
 
+test("a labelled SVG layer keeps its label and downloads as SVG", () => {
+  const item = { ...fixture, model: "Nano Banana 3", referenceImages: [], url: "/api/media/generations/preview.png",
+    layers: [{ url: "/api/media/generations/layered/layers/abc.svg", mimeType: "image/svg+xml", label: "Editable SVG", zIndex: 0 }] };
+  const pieces = generationPieces(item);
+  assert.deepEqual(pieces.map((piece) => piece.label), ["Background", "Editable SVG"]);
+  assert.deepEqual(pieceDownload(item, pieces[1]), {
+    url: `${item.layers[0].url}?inline=1`, filename: "unsorted_0205_editable_svg.svg",
+  });
+});
+
 test("the viewer exposes all pieces visibly and each chosen master drives download", async () => {
   await harness(fixture, async () => {
     const picker = document.querySelector('[data-testid="layer-list"]');

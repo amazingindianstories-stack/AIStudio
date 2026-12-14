@@ -118,14 +118,50 @@ def image_input(body, user_id):
     validate_prompt(item['prompt'],user_id)
     if is_provider_model(model,'openai'):
         item['submissionInput'] = validate_openai_image(item, body)
+    elif is_provider_model(model,'gemini'):
+        gemini_options = validate_gemini_options(item, body)
+        if gemini_options:
+            item['submissionInput'] = gemini_options
     elif capability(model,'backgrounds',[]):
         item['submissionInput'] = validate_seedream_background(item, body)
     return clean(item)
 
 
+def validate_gemini_options(item, body):
+    """Nano Banana 3 editing/layering options: hard mask edit (`imageMask`), `imageTask` (`SVG_LAYERING`), or `imageLayers`."""
+    model = item['model']
+    name = model_definition(model)['name']
+    options = {}
+    mask = body.get('imageMask')
+    task = body.get('imageTask')
+    layers = validate_layer_decomposition(item, body)
+    if mask is not None:
+        if not capability(model, 'maskEditing', False):
+            raise InvalidRequest(f'{name} does not support mask editing.')
+        if not isinstance(mask, dict) or not isinstance(mask.get('baseImage'), str) or not mask['baseImage'].strip() \
+                or not isinstance(mask.get('mask'), str) or not mask['mask'].strip():
+            raise InvalidRequest('imageMask must include non-empty baseImage and mask strings.')
+        if layers is not None or task is not None:
+            raise InvalidRequest('Mask editing cannot be combined with layers or another imageTask.')
+        options['maskEdit'] = {'baseImage': mask['baseImage'].strip(), 'mask': mask['mask'].strip()}
+    if task is not None:
+        if task == 'SVG_LAYERING':
+            if not capability(model, 'svgLayering', False):
+                raise InvalidRequest(f'{name} does not support SVG_LAYERING.')
+        else:
+            raise InvalidRequest(f'Unsupported imageTask: {string(task)}.')
+        if layers is not None:
+            raise InvalidRequest('imageTask cannot be combined with imageLayers.')
+        options['task'] = task
+    if layers is not None:
+        options['layers'] = layers
+    return options or None
+
+
 def validate_layer_decomposition(item, body):
-    """Seedream 5.5 layer decomposition (`imageLayers`): one source image in, a base image and up to 99 layers out, with
-    optional rich-text OCR. The provider returns transparent PNG layers itself, so a background choice is refused."""
+    """Layer decomposition (`imageLayers`) within the model's `layerDecomposition` limits: Seedream 5.5 takes one source
+    image and returns a base image and up to 99 layers with optional rich-text OCR; Nano Banana 3 returns 3-6 prompt-driven
+    raster layers. The provider returns transparent PNG layers itself, so a background choice is refused."""
     options = body.get('imageLayers')
     if options is None:
         return None
@@ -287,6 +323,11 @@ def prepare_image(item, body, identifier, user_id):
             raise InvalidRequest(str(error)) from error
     prepared = {'costCents':image_cost(item,references,reference_count)}
     if has_length(references): prepared['referenceImages'] = save_reference_images(references,identifier)
+    submission_input = item.get('submissionInput')
+    if isinstance(submission_input, dict) and isinstance(submission_input.get('maskEdit'), dict):
+        mask_edit = submission_input['maskEdit']
+        saved_pair = save_reference_images([mask_edit['baseImage'], mask_edit['mask']], f'{identifier}-mask')
+        prepared['submissionInput'] = {**submission_input, 'maskEdit': {'baseImage': saved_pair[0], 'mask': saved_pair[1]}}
     return prepared
 
 

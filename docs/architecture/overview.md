@@ -128,9 +128,13 @@ boards, assets, @tag asset pools, exports, downloads, `/api/media` keys (generat
 legacy `generated/` media, and their thumbnails), agent attachments and MCP.
 A visibility check that fails (for example a database error) propagates rather than granting access. Changing access needs project owner or co-owner level, or admin.
 
-## Seedream 5.5 layer decomposition
+## Layer decomposition
 
 `imageLayers: {maxImages 2-100, textRecognition}` on a Seedream 5.5 image job (exactly one source image) calls the same
-`images/generations` endpoint with `layer_decomposition`. The base image is the job's `url`; each PNG layer is stored under
-`generations/{id}/layers/` and listed, with z-order, bounding box and any OCR, in `Generation.layers`. Cost is billed per
-returned image: reserved at `maxImages` at admission, reconciled to the returned count on completion.
+`images/generations` endpoint with `layer_decomposition`. On Nano Banana 3, `imageLayers: {maxImages 3-6}` adds a
+decomposition instruction to the prompt and asks `generateContent` for PNG output; the first returned image is the base
+and the rest are layers. The base image is the job's `url`; each PNG layer is stored under
+`generations/{id}/layers/` and listed, with z-order and any bounding box or OCR, in `Generation.layers`. Cost is billed
+per returned image: reserved at `maxImages` at admission, reconciled to the returned count on completion. Nano Banana 3's
+`imageTask: SVG_LAYERING` stores its editable SVG the same way, as a single `image/svg+xml` layer beside the raster
+master. A response with no raster image fails instead of storing the SVG as the master.

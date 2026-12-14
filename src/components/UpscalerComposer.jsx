@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useStore, findItem } from "@/lib/store";
 import { isModelAvailable } from "@/lib/model-registry";
+import { imageUpscaleModels, upscaleResolutionsForModel } from "@/lib/config";
 import { cn } from "@/lib/utils";
 import DropZone from "@/components/DropZone";
 import { uploadContentType, uploadFileDirect } from "@/lib/client-reference-upload";
@@ -50,7 +51,16 @@ export function UpscalerComposer() {
   const liveResultItem = useStore((s) => (lastResult ? findItem(s, lastResult.item.id) : null));
   const resultItem = lastResult ? liveResultItem || lastResult.item : null;
   const activeModelId = params.model || "Magnific Creative";
-  const models = MODELS.filter((m) => isModelAvailable(m.id, availableModelIds));
+  const directModels = imageUpscaleModels(availableModelIds)
+    .filter((m) => upscaleResolutionsForModel(m.name).length > 0)
+    .map((m) => ({
+      id: m.name,
+      label: m.name,
+      badge: m.badge || "DIRECT",
+      desc: `Direct ${upscaleResolutionsForModel(m.name).join("/")} upsampling without generative edits`,
+    }));
+  const models = [...MODELS.filter((m) => isModelAvailable(m.id, availableModelIds)), ...directModels];
+  const isDirectUpscale = upscaleResolutionsForModel(activeModelId).length > 0;
   // After every hook above, so hook order is identical across the switch.
   if (upscalerMedia === "video") return <VideoUpscalerComposer />;
 
@@ -236,7 +246,7 @@ export function UpscalerComposer() {
 
         {/* Model description banner */}
         <p className="mt-2 text-xs text-white/50">
-          {MODELS.find((m) => m.id === activeModelId)?.desc}
+          {models.find((m) => m.id === activeModelId)?.desc}
         </p>
       </div>
 
@@ -313,7 +323,7 @@ export function UpscalerComposer() {
         {/* NSFW Filter & Submit Action */}
         <p className="text-[11px] text-white/40">Cost estimate unavailable.</p>
         <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-3 border-t border-line bg-ink-800 py-3">
-          <UpscaleToggle media="image" model={activeModelId} params={params} setParam={setParam} />
+          {isDirectUpscale ? <div /> : <UpscaleToggle media="image" model={activeModelId} params={params} setParam={setParam} />}
 
           <button
             type="button"
@@ -334,12 +344,12 @@ export function UpscalerComposer() {
             ) : generating ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin text-ink-950" />
-                <span>Upscaling with Magnific...</span>
+                <span>{isDirectUpscale ? `Upscaling with ${activeModelId}...` : "Upscaling with Magnific..."}</span>
               </>
             ) : (
               <>
                 <Sparkles className="h-4 w-4 text-ink-950" />
-                <span>Upscale with Magnific</span>
+                <span>{isDirectUpscale ? `Upscale with ${activeModelId}` : "Upscale with Magnific"}</span>
               </>
             )}
           </button>

@@ -139,7 +139,7 @@ MIME = {'jpg':'image/jpeg', 'jpeg':'image/jpeg', 'mov':'video/quicktime',
         'mp4':'video/mp4', 'webm':'video/webm', 'json':'application/json',
         'mp3':'audio/mpeg', 'wav':'audio/wav', 'png':'image/png',
         'webp':'image/webp', 'gif':'image/gif', 'avif':'image/avif', 'tiff':'image/tiff',
-        'heic':'image/heic', 'heif':'image/heif', 'bmp':'image/bmp'}
+        'heic':'image/heic', 'heif':'image/heif', 'bmp':'image/bmp', 'svg':'image/svg+xml'}
 
 
 class MemoryAdapter:

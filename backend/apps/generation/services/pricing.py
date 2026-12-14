@@ -36,8 +36,14 @@ def compute_cost(input, pricing, at=None):
             quality = (input.get('submissionInput') or {}).get('quality')
             factor = width * height / (1024 * 1024) * capability(input['model'], 'qualityPriceFactors')[quality or 'high']
         else:
-            factor = {'1K': 1, '1080p': 1, '2K': 1.5, '4K': 3}.get(input.get('resolution'), 1) if capability(input['model'], 'imagePriceScalesWithResolution', True) is not False else 1
+            # Nano Banana 3 8K = 11,340 output tokens @ $30/1M = $0.3402 -> 35c (4c * 8.75).
+            factor = {'1K': 1, '1080p': 1, '2K': 1.5, '4K': 3, '8K': 8.75}.get(input.get('resolution'), 1) if capability(input['model'], 'imagePriceScalesWithResolution', True) is not False else 1
         cents = row['unitCostCents'] * factor
+        layers = (input.get('submissionInput') or {}).get('layers')
+        if layers and definition.get('provider') == 'gemini':
+            # Google bills each decomposed raster layer as a separate output image (cloud.google.com/vertex-ai/generative-ai/pricing).
+            outputs = input.get('outputImages') or layers.get('maxImages') or 1
+            cents *= outputs
     return math.floor(cents + .5)
 
 
