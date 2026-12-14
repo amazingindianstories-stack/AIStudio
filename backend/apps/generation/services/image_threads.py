@@ -1,12 +1,16 @@
 """Actor-scoped native NB3 follow-ups, admitted as ordinary paid image generations."""
+import logging
 import os
 from uuid import UUID
 from django.db import transaction, connection
 from apps.common.leases import now_ms
+from apps.integrations.errors import ProviderError
 from apps.generation.models import Generation
 from apps.generation.providers import nb3_interactions
 from apps.generation.serialization import generation_item
 from . import submission
+
+logger = logging.getLogger('veevee.maintenance')
 
 
 def get_turn(actor, identifier):
@@ -95,7 +99,10 @@ def remove_provider_data(row, *, env=None):
     if row.task_id and nb3_interactions.uses_session(row):
         env = os.environ if env is None else env
         if env.get('MOCK_GENERATION') != '1':
-            nb3_interactions.delete(row.task_id, env=env)
+            try:
+                nb3_interactions.delete(row.task_id, env=env)
+            except (ProviderError, OSError) as error:
+                raise submission.Refused(502, {'error': 'The provider copy of this image session could not be deleted. Try again.'}) from error
 
 
 def delete_thread(actor, identifier):
@@ -120,10 +127,15 @@ def delete_thread(actor, identifier):
 def cleanup_expired(*, now=None, env=None, limit=100):
     now = now_ms() if now is None else now
     rows = Generation.objects.filter(interaction_expires_at__lte=now).exclude(status__in=('queued', 'running'))
-    count = 0
+    count = failed = 0
     for row in rows.order_by('interaction_expires_at')[:limit]:
         # Google also deletes at seven days. DELETE treats 404/410 as successful cleanup.
-        remove_provider_data(row, env=env)
+        try:
+            remove_provider_data(row, env=env)
+        except submission.Refused:
+            logger.warning('Image session provider cleanup failed for generation %s', row.id, exc_info=True)
+            failed += 1
+            continue
         count += Generation.objects.filter(pk=row.id, interaction_expires_at=row.interaction_expires_at).update(
             interaction_expires_at=None, updated_at=now)
-    return {'ok': True, 'expired': count}
+    return {'ok': not failed, 'expired': count, 'failed': failed}

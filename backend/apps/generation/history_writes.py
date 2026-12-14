@@ -19,6 +19,7 @@ from .cost_basis import item_price
 from .model_registry import provider_model_id
 from .models import DeletedGenerationCost, Generation
 from .serialization import generation_item
+from .services.submission import Refused
 
 
 def unhandled_contract_error():
@@ -85,7 +86,11 @@ def history_mutation(request, user):
         identifier = identifier[0] if identifier else None
         if not identifier:
             return Response({'error': 'Missing id.'}, status=400)
+        from .services.image_threads import lock_thread, remove_provider_data
         with transaction.atomic():
+            thread = Generation.objects.filter(pk=identifier).values_list('image_thread_id', flat=True).first()
+            if thread:
+                lock_thread(thread)
             item = Generation.objects.select_for_update().filter(pk=identifier).first()
             if not item:
                 return Response({'error': 'Not found.'}, status=404)
@@ -100,12 +105,13 @@ def history_mutation(request, user):
                 'ownerId': str(item.user_id) if item.user_id else None,
                 'costCents': item.cost_cents, 'priceCents': item_price(item), 'costBasis': item.cost_basis,
                 'resolution': item.resolution, 'duration': item.duration, 'taskId': item.task_id}
-            from .services.image_threads import remove_provider_data
             remove_provider_data(item)
             keep_cost(item, user.id)
             item.delete()
             log_activity(user.id, 'delete', detail)
         return Response({'ok': True})
+    except Refused as refused:
+        return Response(refused.body, status=refused.status)
     except (ValidationError, DataError, OrganizationError, ValueError):
         return unhandled_contract_error()
 

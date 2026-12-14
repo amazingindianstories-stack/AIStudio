@@ -125,10 +125,37 @@ class ImageThreadTests(TransactionTestCase):
 
     def test_failed_provider_delete_keeps_local_receipts_for_retry(self):
         with patch.object(provider, 'delete', side_effect=ProviderError('unavailable')), patch.dict('os.environ', {'MOCK_GENERATION': '0'}):
-            with self.assertRaises(ProviderError):
+            with self.assertRaises(submission.Refused) as refused:
                 image_threads.delete_thread(self.user, str(self.root.id))
+        self.assertEqual(refused.exception.status, 502)
         self.assertTrue(Generation.objects.filter(pk=self.root.id).exists())
         self.assertEqual(DeletedGenerationCost.objects.count(), 0)
+
+    def test_admin_history_delete_reports_provider_failure_and_keeps_row(self):
+        from apps.common.models import ActivityLog
+        from apps.generation.history_writes import history_mutation
+        request = SimpleNamespace(method='DELETE', query_params=SimpleNamespace(getlist=lambda name: [str(self.root.id)]))
+        with patch.object(provider, 'delete', side_effect=ProviderError('unavailable')) as delete, \
+                patch.object(image_threads, 'lock_thread', wraps=image_threads.lock_thread) as lock, \
+                patch.dict('os.environ', {'MOCK_GENERATION': '0'}):
+            response = history_mutation(request, self.user)
+        self.assertEqual(response.status_code, 502)
+        delete.assert_called_once()
+        lock.assert_called_once_with(self.root.image_thread_id)
+        self.assertTrue(Generation.objects.filter(pk=self.root.id).exists())
+        self.assertEqual((DeletedGenerationCost.objects.count(), ActivityLog.objects.filter(action='delete').count()), (0, 0))
+
+    def test_expiry_cleanup_continues_past_a_failing_provider_delete(self):
+        child = self.child(interaction_expires_at=self.root.interaction_expires_at)
+        def delete(task_id, **kwargs):
+            if task_id == 'turn-one':
+                raise ProviderError('forbidden', status=403)
+        with patch.object(provider, 'delete', side_effect=delete), self.assertLogs('veevee.maintenance', 'WARNING'):
+            result = image_threads.cleanup_expired(now=self.root.interaction_expires_at, env={'MOCK_GENERATION': '0'})
+        self.assertEqual(result, {'ok': False, 'expired': 1, 'failed': 1})
+        self.root.refresh_from_db(); child.refresh_from_db()
+        self.assertIsNotNone(self.root.interaction_expires_at)
+        self.assertIsNone(child.interaction_expires_at)
 
     def test_expiry_cleanup_does_not_expire_child_or_remove_local_images(self):
         child = self.child()
