@@ -8,7 +8,7 @@ from django.conf import settings
 from django.db import connection
 
 from apps.authentication.models import User
-from apps.generation.cost_basis import FREE, UNCONFIRMED
+from apps.generation.cost_basis import ALL as COST_BASES, FREE, UNCONFIRMED
 from apps.generation.model_registry import model_definition
 from apps.generation.provider_cost import reconciles_from_tokens
 from apps.generation.models import Generation as GenerationRow
@@ -21,7 +21,6 @@ from .shapes import dollars, iso
 STATUSES = ('queued', 'running', 'succeeded', 'failed', 'cancelled')
 TERMINAL = ('succeeded', 'failed', 'cancelled')
 OUTCOMES = {'succeeded': 'completed', 'failed': 'failed', 'cancelled': 'cancelled'}
-COST_BASES = ('estimated', 'reconciled', 'cancelled_billing_unconfirmed', 'cancelled_before_submission')
 REFERENCE_ROLES = (('referenceImages', 'image'), ('referenceVideos', 'video'), ('referenceAudios', 'audio'),
                    ('firstFrameUrl', 'firstFrame'), ('lastFrameUrl', 'lastFrame'))
 PARAMS = (('aspectRatio', 'aspectRatio'), ('resolution', 'resolution'), ('duration', 'durationSeconds'), ('seed', 'seed'),
