@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Eraser, Paintbrush, RotateCcw, Upload, X } from "lucide-react";
 import { useStore } from "@/lib/store";
-import { pickerModels, supportsMaskEditing } from "@/lib/config";
 import { cn } from "@/lib/utils";
 
 const TINT_RGB = [239, 68, 68];
@@ -16,11 +15,7 @@ const TINT_ALPHA = 145 / 255;
 export function MaskEditorModal() {
   const target = useStore((s) => s.maskEditorTarget);
   const closeMaskEditor = useStore((s) => s.closeMaskEditor);
-  const setImageMask = useStore((s) => s.setImageMask);
-  const setMode = useStore((s) => s.setMode);
-  const setModel = useStore((s) => s.setModel);
-  const model = useStore((s) => s.model);
-  const availableModelIds = useStore((s) => s.availableModelIds);
+  const applyImageMask = useStore((s) => s.applyImageMask);
 
   const displayCanvasRef = useRef(null);
   const maskCanvasRef = useRef(null);
@@ -235,12 +230,7 @@ export function MaskEditorModal() {
     const mask = maskCanvasRef.current;
     if (!mask) return;
     const maskDataUrl = mask.toDataURL("image/png");
-    setImageMask({ baseImage: target.url, mask: maskDataUrl });
-    setMode("image");
-    if (!supportsMaskEditing(model)) {
-      const maskModel = pickerModels(availableModelIds, "image").find((m) => supportsMaskEditing(m.name));
-      if (maskModel) setModel(maskModel.name);
-    }
+    applyImageMask({ baseImage: target.url, mask: maskDataUrl });
     closeMaskEditor();
     target.onApplied?.();
   };
@@ -250,7 +240,7 @@ export function MaskEditorModal() {
       role="dialog"
       aria-modal="true"
       aria-label="Edit mask"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
     >
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-ink-850 shadow-panel">
         <div className="flex items-center justify-between border-b border-line px-4 py-3">

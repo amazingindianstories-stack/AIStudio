@@ -816,6 +816,16 @@ export const useStore = create((set, get) => ({
   setImageTask: (imageTask) => set((s) => ({ imageTask, ...(imageTask ? { imageLayers: { ...s.imageLayers, enabled: false }, imageMask: null } : {}) })),
   setImageMask: (imageMask) => set((s) => ({ imageMask, ...(imageMask ? { imageTask: null, imageLayers: { ...s.imageLayers, enabled: false } } : {}) })),
   openMaskEditor: (maskEditorTarget) => set({ maskEditorTarget }),
+  // Attaches a painted mask to the image composer. Keeps the current mode and model when they
+  // already support mask editing (setMode would reset the model to the image default).
+  applyImageMask: (imageMask) => {
+    if (get().mode !== "image") get().setMode("image");
+    if (!supportsMaskEditing(get().model)) {
+      const maskModel = pickerModels(get().availableModelIds, "image").find((m) => supportsMaskEditing(m.name));
+      if (maskModel) get().setModel(maskModel.name);
+    }
+    get().setImageMask(imageMask);
+  },
   closeMaskEditor: () => set({ maskEditorTarget: null }),
   setImageBackground: (imageBackground) => set((s) => ({ imageBackground: imageBackgroundFor(s.model, imageBackground) })),
   setAgentModel: (model) => set((s) => {
