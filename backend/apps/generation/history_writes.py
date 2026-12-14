@@ -67,6 +67,14 @@ def keep_cost(item, actor_id):
         deleted_at=now_ms(), deleted_by=actor_id)
 
 
+def deletion_detail(item):
+    return {'id': str(item.id), 'kind': item.kind, 'model': item.model,
+        'prompt': item.prompt.encode('utf-16-le', errors='surrogatepass')[:240].decode('utf-16-le', errors='surrogatepass'),
+        'ownerId': str(item.user_id) if item.user_id else None,
+        'costCents': item.cost_cents, 'priceCents': item_price(item), 'costBasis': item.cost_basis,
+        'resolution': item.resolution, 'duration': item.duration, 'taskId': item.task_id}
+
+
 def history_mutation(request, user):
     try:
         if request.method == 'PATCH':
@@ -100,11 +108,7 @@ def history_mutation(request, user):
                     'SUBMISSION_PENDING','SUBMISSION_UNCERTAIN'):
                 return Response({'error':'GENERATION_REQUIRES_RECONCILIATION',
                     'message':'Active or uncertain generation work must finish or be reconciled before deletion.'},status=409)
-            detail = {'id': identifier, 'kind': item.kind, 'model': item.model,
-                'prompt': item.prompt.encode('utf-16-le', errors='surrogatepass')[:240].decode('utf-16-le', errors='surrogatepass'),
-                'ownerId': str(item.user_id) if item.user_id else None,
-                'costCents': item.cost_cents, 'priceCents': item_price(item), 'costBasis': item.cost_basis,
-                'resolution': item.resolution, 'duration': item.duration, 'taskId': item.task_id}
+            detail = deletion_detail(item)
             remove_provider_data(item)
             keep_cost(item, user.id)
             item.delete()

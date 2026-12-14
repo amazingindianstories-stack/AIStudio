@@ -71,9 +71,19 @@ class ProductionRouteTableTests(SimpleTestCase):
             ('POST', '/api/agent-conversations/not-a-conversation-id/runs', False),
             ('POST', f'/api/agent-conversations/{ID}/runs/not-a-run-id/approve', False),
             ('POST', f'/api/agent-conversations/{ID}/runs/', False),
+            # NB3 image threads: method-specific reads, deletion, quotes and the paid follow-up submission.
+            ('GET', '/api/generate/image/thread', True), ('DELETE', '/api/generate/image/thread', True),
+            ('POST', '/api/generate/image/thread', False), ('PUT', '/api/generate/image/thread', False),
+            ('POST', '/api/generate/image/follow-up/quote', True), ('GET', '/api/generate/image/follow-up/quote', False),
+            ('POST', '/api/generate/image/follow-up', True), ('GET', '/api/generate/image/follow-up', False),
+            ('DELETE', '/api/generate/image/follow-up', False),
         ]
         for method, path, expected in table:
             self.assertIs(gateway.allowed(method, path, **PRODUCTION), expected, (method, path))
+        # Without paid initial routes, the follow-up submission closes while reads and quotes stay open.
+        self.assertFalse(gateway.allowed('POST', '/api/generate/image/follow-up'))
+        self.assertTrue(gateway.allowed('POST', '/api/generate/image/follow-up/quote'))
+        self.assertTrue(gateway.allowed('GET', '/api/generate/image/thread'))
 
     def test_every_admin_route_has_a_gateway_decision(self):
         from apps.admin_dashboard import urls as admin_urls
@@ -92,8 +102,8 @@ class ProductionRouteTableTests(SimpleTestCase):
         closed = [('POST', '/api/admin/audit/runtime'), ('GET', '/api/admin/audit/runtime'), ('POST', '/api/admin/set-token'),
                   ('POST', '/api/admin/migrate-schema'), ('POST', '/api/webhooks/seedance'), ('POST', '/api/queue/execute'),
                   ('POST', '/api/worker/exports/access'), ('GET', '/api/generate/upscale/status'),
-                  ('POST', '/api/generate/image'), ('POST', '/api/generate/upscale'), ('POST', '/api/audio/transcribe'),
-                  ('POST', '/api/history/exports'), ('POST', '/api/uploads/presign'), ('PUT', '/api/uploads/local'),
+                  ('POST', '/api/generate/image'), ('POST', '/api/generate/image/follow-up'), ('POST', '/api/generate/upscale'),
+                  ('POST', '/api/audio/transcribe'), ('POST', '/api/history/exports'), ('POST', '/api/uploads/presign'), ('PUT', '/api/uploads/local'),
                   ('POST', f'/api/agent-conversations/{ID}/runs'), ('POST', f'/api/agent-conversations/{ID}/runs/{ID}/approve'),
                   ('POST', f'/api/agent-conversations/{ID}/transcribe'), ('POST', f'/api/canvas-boards/{ID}/captions'),
                   ('POST', f'/api/canvas-boards/{ID}/ai-jobs'), ('POST', f'/api/canvas-boards/{ID}/talktracks/{ID}/transcript')]

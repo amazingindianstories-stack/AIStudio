@@ -4,8 +4,8 @@ from .cancel_views import cancel
 
 urlpatterns = [
     path('api/generate/image/thread', views.image_thread),
-    path('api/generate/image/follow-up', views.image_thread),
-    path('api/generate/image/follow-up/quote', views.image_thread, {'quote': True}),
+    path('api/generate/image/follow-up', views.image_followup),
+    path('api/generate/image/follow-up/quote', views.image_followup, {'quote': True}),
     path('api/generate/cancel', cancel),
     path('api/generate/image',views.generate,{'kind':'image'}),
     path('api/generate/video',views.generate,{'kind':'video'}),

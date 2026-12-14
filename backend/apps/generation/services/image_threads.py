@@ -1,16 +1,14 @@
 """Actor-scoped native NB3 follow-ups, admitted as ordinary paid image generations."""
-import logging
 import os
 from uuid import UUID
 from django.db import transaction, connection
 from apps.common.leases import now_ms
+from apps.common.responses import log_activity
 from apps.integrations.errors import ProviderError
 from apps.generation.models import Generation
 from apps.generation.providers import nb3_interactions
 from apps.generation.serialization import generation_item
 from . import submission
-
-logger = logging.getLogger('veevee.maintenance')
 
 
 def get_turn(actor, identifier):
@@ -28,9 +26,13 @@ def get_turn(actor, identifier):
 
 
 def eligible(parent, now=None):
+    if parent.status != 'succeeded':
+        return False
+    if not nb3_interactions.uses_session(parent):
+        # A face-judged best-of root has no provider session; its follow-up starts one from the chosen image.
+        return bool(parent.url)
     now = now_ms() if now is None else now
-    return (parent.status == 'succeeded' and parent.task_id and parent.interaction_expires_at
-            and parent.interaction_expires_at > now)
+    return bool(parent.task_id and parent.interaction_expires_at and parent.interaction_expires_at > now)
 
 
 def parent_for_execution(item):
@@ -52,8 +54,9 @@ def rows_for(turn):
 def read_thread(actor, identifier):
     turn = get_turn(actor, identifier)
     rows = list(rows_for(turn).order_by('created_at', 'id'))
-    return {'items': [generation_item(row) for row in rows],
-            'canContinue': bool(eligible(turn)), 'expiresAt': turn.interaction_expires_at}
+    parent = next((row for row in reversed(rows) if row.status == 'succeeded'), None)
+    return {'items': [generation_item(row) for row in rows], 'parentId': str(parent.id) if parent else None,
+            'canContinue': bool(parent and eligible(parent)), 'expiresAt': parent.interaction_expires_at if parent else None}
 
 
 def followup_body(parent, prompt):
@@ -95,18 +98,19 @@ def followup(actor, identifier, prompt, *, quote=False, idempotency_key=None):
             raise error.error from None
 
 
-def remove_provider_data(row, *, env=None):
+def remove_provider_data(row):
     if row.task_id and nb3_interactions.uses_session(row):
-        env = os.environ if env is None else env
-        if env.get('MOCK_GENERATION') != '1':
+        if os.environ.get('MOCK_GENERATION') != '1':
             try:
-                nb3_interactions.delete(row.task_id, env=env)
+                nb3_interactions.delete(row.task_id)
             except (ProviderError, OSError) as error:
                 raise submission.Refused(502, {'error': 'The provider copy of this image session could not be deleted. Try again.'}) from error
 
 
 def delete_thread(actor, identifier):
-    from apps.generation.history_writes import keep_cost
+    from apps.generation.history_writes import keep_cost, deletion_detail
+    if actor.role != 'admin':
+        raise submission.Refused(403, {'error': 'Only admins can delete generations.'})
     with transaction.atomic():
         turn = get_turn(actor, identifier)
         lock_thread(turn.image_thread_id)
@@ -117,25 +121,17 @@ def delete_thread(actor, identifier):
         # Each child stores its own copy of the full history. Partial failures keep all local rows for retry.
         for row in rows:
             remove_provider_data(row)
+        details = [deletion_detail(row) for row in rows]
         for row in rows:
             keep_cost(row, actor.id)
-        identifiers = [str(row.id) for row in rows]
         rows_for(turn).delete()
-    return {'ok': True, 'deletedIds': identifiers}
+        for detail in details:
+            log_activity(actor.id, 'delete', detail)
+    return {'ok': True, 'deletedIds': [detail['id'] for detail in details]}
 
 
-def cleanup_expired(*, now=None, env=None, limit=100):
+def cleanup_expired(*, now=None):
+    # Local only: Google deletes each stored interaction at its own seven-day TTL.
     now = now_ms() if now is None else now
-    rows = Generation.objects.filter(interaction_expires_at__lte=now).exclude(status__in=('queued', 'running'))
-    count = failed = 0
-    for row in rows.order_by('interaction_expires_at')[:limit]:
-        # Google also deletes at seven days. DELETE treats 404/410 as successful cleanup.
-        try:
-            remove_provider_data(row, env=env)
-        except submission.Refused:
-            logger.warning('Image session provider cleanup failed for generation %s', row.id, exc_info=True)
-            failed += 1
-            continue
-        count += Generation.objects.filter(pk=row.id, interaction_expires_at=row.interaction_expires_at).update(
-            interaction_expires_at=None, updated_at=now)
-    return {'ok': not failed, 'expired': count, 'failed': failed}
+    expired = Generation.objects.filter(interaction_expires_at__lte=now).exclude(status__in=('queued', 'running'))
+    return {'ok': True, 'expired': expired.update(interaction_expires_at=None, updated_at=now)}

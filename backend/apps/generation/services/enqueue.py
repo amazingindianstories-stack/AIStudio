@@ -23,7 +23,7 @@ from apps.generation.models import Generation
 from apps.projects import visibility
 from apps.generation.providers.seedream import seedream_size, resolve_seedream_references
 from apps.generation.serialization import camel
-from apps.generation.references import mention_indices, reference_warnings, resolve_references
+from apps.generation.references import asset_slugs, mention_indices, reference_warnings, resolve_references
 from apps.library.services.naming import assign_generation_naming
 from apps.media.audio_duration import audio_seconds
 from apps.media.audio_inputs import MAX_AUDIO_BYTES
@@ -119,11 +119,14 @@ def image_input(body, user_id):
         seed=body['seed'] if capability(model,'seed') and integer(body.get('seed')) else UNDEFINED)
     validate_prompt(item['prompt'],user_id)
     if capability(model, 'generationControls', None):
-        from apps.generation.providers.gemini_options import options_for, reference_files_for
+        from apps.generation.providers.gemini_options import options_for, reference_files_for, advanced_request
         try:
-            item['submissionInput'] = {'generationOptions': options_for(model, body)}
+            options = options_for(model, body)
+            item['submissionInput'] = {'generationOptions': options}
             if not any(body.get(key) for key in ('imageMask', 'imageTask', 'imageLayers')):
-                item['submissionInput']['interactionSession'] = True
+                # A face judge needs references and a best-of batch, which runs on generateContent only.
+                face_judged = not advanced_request(options, resolution) and bool(body.get('referenceImages') or asset_slugs(item['prompt']))
+                item['submissionInput']['interactionSession'] = not face_judged
             files = reference_files_for(model, body, user_id)
             if files:
                 item['submissionInput']['generationReferenceFiles'] = files
@@ -727,7 +730,7 @@ def _persist(item):
 
 def finish_enqueue(item, prepared, identifier, now, user_id):
     result = {**item,**prepared,'id':str(identifier),'status':'queued','createdAt':now,'updatedAt':now}
-    if (result.get('submissionInput') or {}).get('interactionSession'):
+    if 'interactionSession' in (result.get('submissionInput') or {}):
         result.setdefault('imageThreadId', str(identifier))
     if user_id is not None: result['userId'] = str(user_id)
     warnings = reference_warnings(item['prompt'], result.get('referenceImages'), assets(user_id))

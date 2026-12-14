@@ -56,8 +56,9 @@ def quote_for(contract,config):
     if session.get('threadParentId'):
      from apps.generation.models import Generation
      parent=Generation.objects.filter(pk=session['threadParentId'],user_id=contract['user_id'],image_thread_id=session.get('threadId')).first()
-     require(parent is not None and parent.task_id,'Missing authorized parent interaction')
-     previous={'previous_interaction_id':[parent.task_id]}
+     from apps.generation.providers import nb3_interactions
+     require(parent is not None and (parent.task_id or not nb3_interactions.uses_session(parent)),'Missing authorized parent interaction')
+     previous={'previous_interaction_id':[parent.task_id if nb3_interactions.uses_session(parent) else None]}
     return {'maximum_cents':0,'pricing_status':'UNLIMITED_NEW_JOB_REGISTRATION_NOT_PRICE_GATE',
      'allowed_paid_endpoints':[omni.build_endpoint()],
      'provider_payload_allowed_values':{'model':['gemini-nano-banana-3'],'background':[True],'store':[True],

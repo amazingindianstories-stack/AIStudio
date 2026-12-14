@@ -116,7 +116,16 @@ def create(input, **kwargs):
 
 
 def retrieve(task_id, **kwargs):
-    return request('GET', task_id, **kwargs)
+    try:
+        return request('GET', task_id, **kwargs)
+    except ProviderError as error:
+        if error.code != 'response_too_large':
+            raise
+        # A chained GET returns every ancestor turn, so the same oversized response would repeat on every poll.
+        failure = ProviderError('This image session grew too large to retrieve. Generate a new image to continue.',
+                                code='response_too_large', may_have_submitted=False)
+        failure.terminal = True
+        raise failure from error
 
 
 def cancel(task_id, **kwargs):

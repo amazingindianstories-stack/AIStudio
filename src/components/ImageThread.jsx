@@ -8,17 +8,20 @@ const money = (cents) => `$${(cents / 100).toFixed(2)}`;
 
 /** Each refinement is a separately priced job. Provider receipts never enter requests from this view. */
 export function ImageThread({ item }) {
-  const id = item?.imageThreadId ? item.id : null;
+  const actor = useStore((state) => state.currentUser);
+  const isAdmin = actor?.role === "admin";
+  const owner = Boolean(actor?.id) && actor.id === item?.userId;
+  const id = item?.imageThreadId && (owner || isAdmin) ? item.id : null;
   const [thread, setThread] = useState(null);
   const [prompt, setPrompt] = useState("");
   const [quote, setQuote] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const key = useRef(null);
-  const parent = thread?.items?.findLast((turn) => turn.status === "succeeded");
+  const parent = thread?.parentId ? thread.items?.find((turn) => turn.id === thread.parentId) : null;
   const parentId = parent?.id;
-  const active = thread?.items?.some((turn) => ["queued", "running"].includes(turn.status));
-  const canContinue = parent?.interactionExpiresAt > Date.now() && !active;
+  const active = Boolean(thread?.items?.some((turn) => ["queued", "running"].includes(turn.status)));
+  const canContinue = owner && Boolean(thread?.canContinue) && !active && !(parent?.interactionExpiresAt <= Date.now());
 
   useEffect(() => {
     if (!id) return undefined;
@@ -32,9 +35,9 @@ export function ImageThread({ item }) {
       } catch { if (live) setError("Unable to load image thread. Try again."); }
     };
     void load();
-    const interval = setInterval(load, 2500);
-    return () => { live = false; clearInterval(interval); };
-  }, [id]);
+    const interval = active ? setInterval(load, 2500) : null;
+    return () => { live = false; if (interval) clearInterval(interval); };
+  }, [id, active]);
 
   useEffect(() => {
     key.current = null;
@@ -101,7 +104,7 @@ export function ImageThread({ item }) {
   return <section aria-label="Image refinement thread" className="mb-6 rounded-xl border border-line bg-white/[0.025] p-3">
     <div className="mb-3 flex items-center justify-between gap-2">
       <h3 className="text-sm font-medium text-white/90">Refine this image</h3>
-      <button type="button" disabled={busy || active || !thread?.items?.length} onClick={remove} className="text-xs text-muted hover:text-red-300 disabled:opacity-40">Delete thread</button>
+      {isAdmin && <button type="button" disabled={busy || active || !thread?.items?.length} onClick={remove} className="text-xs text-muted hover:text-red-300 disabled:opacity-40">Delete thread</button>}
     </div>
     {!thread && !error && <p role="status" className="text-xs text-muted">Loading thread...</p>}
     <ol className="space-y-3">{thread?.items?.map((turn, index) => <li key={turn.id} className="rounded-lg border border-white/10 p-2.5">
@@ -115,7 +118,7 @@ export function ImageThread({ item }) {
       {turn.error && <p className="mt-1 text-xs text-red-300">{turn.error}</p>}
       {turn.canCancel && <button type="button" disabled={busy} onClick={() => cancel(turn)} className="mt-2 text-xs text-white/70 underline">Cancel turn {index + 1}</button>}
     </li>)}</ol>
-    {parent && <form onSubmit={submit} className="mt-3 space-y-2">
+    {owner && parent && <form onSubmit={submit} className="mt-3 space-y-2">
       <label className="block text-xs text-muted" htmlFor={`refine-${id}`}>Follow-up instruction</label>
       <textarea id={`refine-${id}`} value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={busy || !canContinue} rows={3} className="w-full resize-y rounded-lg border border-line bg-black/20 p-2 text-sm text-white outline-none focus:border-white/40 disabled:opacity-40" placeholder="What would you like to change?" />
       <p className="text-[11px] text-muted">{active ? "Wait for the current turn to finish or cancel it." : canContinue ? "Each follow-up is a new paid generation using the same output settings. Session data expires seven days after each turn." : "This session has expired. Generate a new image to continue."}</p>

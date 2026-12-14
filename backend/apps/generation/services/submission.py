@@ -126,7 +126,8 @@ def submit_generation(actor, kind, body, *, idempotency_key=None, origin=None, a
     data, item = validated_generation(actor, kind, body)
     if thread_parent is not None:
         item.update(imageThreadId=str(thread_parent.image_thread_id), imageParentId=str(thread_parent.id))
-        item['submissionInput'].update(threadParentId=str(thread_parent.id), threadId=str(thread_parent.image_thread_id))
+        item['submissionInput'].update(interactionSession=True, threadParentId=str(thread_parent.id),
+                                       threadId=str(thread_parent.image_thread_id))
     key = receipt_key(idempotency_key, actor.id)
     identifier, now = uuid.uuid4(), now_ms()
     try:
@@ -443,8 +444,7 @@ def direct_image_upscale(actor, data, origin, *, submitted=None, key=None, creat
             if truthy(data.get(name)):
                 item[name] = data[name]
         intent, created = persist_upscale(
-            actor, {**item, 'imageThreadId': str(identifier),
-                    'submissionInput': with_source({'task': 'UPSCALE', 'interactionSession': True}, source_id)},
+            actor, {**item, 'submissionInput': with_source({'task': 'UPSCALE'}, source_id)},
             submitted, key=key, origin=created_by, admit=admit)
         if created:
             log_activity(actor.id, 'generate', {'id': str(identifier), 'kind': 'image', 'model': model, 'costCents': cost})

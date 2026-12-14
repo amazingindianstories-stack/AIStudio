@@ -335,7 +335,12 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
             if not task_id:
                 if item.image_parent_id:
                     from .image_threads import parent_for_execution
-                    payload['previousInteractionId'] = parent_for_execution(item).task_id
+                    parent = parent_for_execution(item)
+                    if nb3_interactions.uses_session(parent):
+                        payload['previousInteractionId'] = parent.task_id
+                    else:
+                        # A face-judged best-of parent has no provider session: start one from its chosen image.
+                        payload['mediaParts'] = [{'inlineData': deps.storage().read_as_base64(parent.url)}]
                 started = deps.now()
                 accepted = deps.interaction_create(payload, signal=signal, env=env)
                 task_id = accepted['id']
