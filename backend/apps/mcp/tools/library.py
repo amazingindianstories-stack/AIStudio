@@ -134,7 +134,7 @@ def item_error(code, message):
 
 def download_links(ids, variants, user):
     wanted = list(dict.fromkeys(identifier.lower() for identifier in ids))
-    found = {item['id']: item for item in reads.get_generations(wanted, user=user)['items']}
+    found = {item['id']: item for item in reads.get_generations(wanted, user=user, detail=True)['items']}
     ready = [found[identifier] for identifier in wanted
              if identifier in found and found[identifier]['status'] == 'succeeded' and found[identifier].get('url')]
     resolved = dict(zip([item['id'] for item in ready], links.resolve_many(ready, variants, measure='original' in variants)))

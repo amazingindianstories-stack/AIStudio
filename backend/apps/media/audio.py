@@ -1,7 +1,6 @@
 """Audio transcription contract with injectable provider; no implicit external calls."""
 import os
 import time
-from uuid import uuid4
 from django.conf import settings
 from django.db import OperationalError, InterfaceError, transaction
 from django.http import JsonResponse
@@ -10,12 +9,12 @@ from django.utils.module_loading import import_string
 from apps.authentication.session import lookup
 from apps.generation.models import Generation
 from apps.library.services.naming import same_execution_identity
-from .storage import get_storage, MediaTooLargeError
+from .storage import MediaTooLargeError
 from .views import _body
-from .audio_inputs import capture_audio_input, InvalidAudioType, MAX_AUDIO_BYTES
+from .audio_inputs import InvalidAudioType
 from .audio_wait import wait_for_audio, AudioResultPending, AudioFailed
 from apps.generation.services import audio_submission
-from apps.generation.services.audio_submission import AUDIO_READY
+from apps.generation.services.submission import Refused
 
 TRANSCRIPTION_PROMPT = 'Transcribe this audio for use as a video-generation prompt. Return only a clean, timestamped transcript in this exact format, one line per segment: [MM:SS.mmm - MM:SS.mmm] Speaker or sound: words or description. Include meaningful music, ambience, sound effects, pauses, and speaker changes. Do not add a title, markdown fence, commentary, or invented content.'
 
@@ -117,15 +116,8 @@ def transcribe(request):
         return JsonResponse({'error':'Audio reference is required.'},status=400)
     intent = None
     try:
-        model = getattr(settings,'AUDIO_TRANSCRIPTION_MODEL','gemini-2.5-flash')
-        identifier, now = uuid4(), int(time.time()*1000)
-        storage = get_storage()
-        submission_input = capture_audio_input(storage,ref,identifier,model=model,name=name)
-        # Commit before worker I/O; this handler only waits for durable results.
-        intent = audio_submission.persist_audio_intent(dict(id=identifier,kind='audio',status='queued',prompt='',
-            model=f'Gemini ({model})',aspect_ratio='audio',reference_audios=[ref],project_id=project,
-            user_id=user.id,cost_cents=0,cost_basis='estimated',created_at=now,updated_at=now,
-            provider_status=AUDIO_READY,submission_input=submission_input))
+        intent = audio_submission.submit_transcription(user, ref=ref, name=name, project_id=project)
+        identifier, now, model = intent.id, intent.created_at, getattr(settings,'AUDIO_TRANSCRIPTION_MODEL','gemini-2.5-flash')
         saved = wait_for_audio(intent)
         transcript = saved.prompt
         item = {'id':str(identifier),'kind':'audio','status':'succeeded','prompt':transcript,
@@ -134,6 +126,8 @@ def transcribe(request):
             'originalName':name,'transcript':transcript,'sourceAudio':ref},'userId':str(user.id),
             'costCents':0,'costBasis':'estimated','createdAt':now,'updatedAt':saved.updated_at}
         return JsonResponse({**item,'transcript':transcript})
+    except Refused as error:
+        return JsonResponse(error.body, status=error.status, headers=error.headers)
     except MediaTooLargeError:
         return JsonResponse({'error':'Audio files must be 15 MB or smaller.'},status=413)
     except InvalidAudioType:

@@ -74,20 +74,20 @@ def text(uri, value):
         uri=uri, mime_type=JSON, text=json.dumps(value, ensure_ascii=False, separators=(',', ':')))])
 
 
-def generation(identifier):
-    found = detail(identifier)
+def generation(identifier, user):
+    found = detail(identifier, user=user)
     return found and found[1]
 
 
-def thumbnail(identifier):
-    found = detail(identifier)
+def thumbnail(identifier, user):
+    found = detail(identifier, user=user)
     if not found or found[1]['status'] != 'succeeded':
         return None
     return links.preview_image(found[0])
 
 
-def original(identifier):
-    found = detail(identifier)
+def original(identifier, user):
+    found = detail(identifier, user=user)
     if not found or found[1]['status'] != 'succeeded':
         return None
     item = found[0]
@@ -181,12 +181,12 @@ async def read_resource(ctx, params):
                             'token_id': str(found.principal.token_id), 'user_id': str(found.principal.user.id),
                             'resource': route}))
     if route == 'models':
-        return text(uri, await db(catalog.catalogue))
+        return text(uri, await db(catalog.catalogue, found.principal))
     if route is None:
         raise not_found(uri)
     identifier = match.group(1).lower()
     if route == 'thumbnail':
-        preview = await db(thumbnail, identifier)
+        preview = await db(thumbnail, identifier, found.principal.user)
         if not preview:
             raise not_found(uri)
         data, mime = preview
@@ -195,7 +195,7 @@ async def read_resource(ctx, params):
     if route in ('folder', 'export'):
         value = await db(folder if route == 'folder' else export, identifier, found.principal.user.id)
     else:
-        value = await db({'generation': generation, 'original': original}[route], identifier)
+        value = await db({'generation': generation, 'original': original}[route], identifier, found.principal.user)
     if value is None:
         raise not_found(uri)
     return text(uri, value)

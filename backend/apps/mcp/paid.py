@@ -118,11 +118,11 @@ def auto_limit(caps):
 def approval(call, tool, priced):
     """``(limit, echoed quote, quote id)`` when the call may submit at up to ``limit`` cents, or None when it needs a quote."""
     principal = call.principal
-    if controls.price_decision(principal, priced.cost_cents) == 'submit':
-        return auto_limit(principal.caps), None, None
     token = call.arguments.get('quoteToken')
     payload = quotes.verify(principal, tool, priced.canonical, token) if token else None
     if payload is None or payload['c'] < priced.cost_cents:
+        if controls.price_decision(principal, priced.cost_cents) == 'submit':
+            return auto_limit(principal.caps), None, None
         return None
     if payload['c'] >= principal.caps.confirm_at_cents and call.arguments.get('confirmedByUser') is not True:
         return None
@@ -170,7 +170,7 @@ async def run(call, tool, priced):
     note = None
     if call.arguments.get('wait', True):
         note = await hold.hold(call, identifier, max_wait_seconds=call.arguments.get('maxWaitSeconds'))
-    found = await db(detail, identifier, until=hold.reply_deadline(call))
+    found = await db(detail, identifier, until=hold.reply_deadline(call), user=call.principal.user)
     if found is None:
         raise not_found(identifier)
     return await generation_reply(call, found, quote=quote, note=note, include_preview=call.arguments.get('includePreview', True))

@@ -95,6 +95,9 @@ class PureProviderParityTests(SimpleTestCase):
         added_limits = ('referenceAudioSeconds', 'referenceVideoSeconds')
         frozen = [{**item, 'capabilities': {key: value for key, value in item['capabilities'].items() if key not in added_limits}}
                   for item in frozen]
+        # Nano Banana Pro's existing adapter limit is now recorded in the registry for MCP discovery.
+        frozen = [{**item, 'capabilities': {key: value for key, value in item['capabilities'].items() if key != 'maxReferenceImages'}}
+                  if item['id'] == 'nano-banana-pro' else item for item in frozen]
         # ByteDance models price from the dated provider rate table (2026-12-03): their pricing-row keys are gone, and
         # Seedance 2.0 Mini names the Mini model instead of Fast.
         mini = 'dreamina-seedance-2-0-mini-260615'

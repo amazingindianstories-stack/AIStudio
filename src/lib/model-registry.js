@@ -63,7 +63,7 @@ export const MODEL_REGISTRY = [
     offered: true,
     badge: "BEST",
     pricingKey: "Nano Banana Pro",
-    capabilities: { aspectRatios: IMAGE_ASPECTS, resolutions: ["1K", "2K", "4K"], seed: true },
+    capabilities: { aspectRatios: IMAGE_ASPECTS, resolutions: ["1K", "2K", "4K"], maxReferenceImages: 14, seed: true },
   },
   {
     // ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1 (read 2026-10-16): 1K/2K/4K
@@ -114,6 +114,7 @@ export const MODEL_REGISTRY = [
         mediaResolution: ["MEDIA_RESOLUTION_LOW", "MEDIA_RESOLUTION_MEDIUM", "MEDIA_RESOLUTION_HIGH", "MEDIA_RESOLUTION_ULTRA_HIGH"],
       },
       multimodalImageInputs: true,
+      imageThread: true,
       maxReferenceImages: 14,
       maskEditing: true,
       upscaleResolutions: ["2K", "4K", "8K"],

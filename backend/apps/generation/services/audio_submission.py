@@ -1,9 +1,11 @@
 """Audio worker admission; ambiguous synchronous provider work is never replayed."""
 import logging
+import uuid
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from apps.common.leases import now_ms
+from apps.generation.availability import available
 from apps.generation.models import Generation
 from apps.library.services.naming import same_execution_identity
 from . import paid_guard
@@ -52,6 +54,56 @@ def persist_audio_intent(fields):
 
 def _persist_audio_intent(fields):
     return Generation.objects.create(**fields)
+
+
+def transcription_available(blocked=None):
+    return available({'id': 'audio-transcription', 'provider': 'gemini', 'offered': True}, blocked)
+
+
+def submit_transcription(actor, *, ref, name='audio', project_id=None, idempotency_key=None, origin=None, admit=None):
+    """Queue a transcription of the audio at ``ref`` for ``actor`` and return the new ``Generation`` row.
+
+    Shared by the web ``/api/audio/transcribe`` view and the MCP ``transcribe_audio`` tool. The row books cost 0
+    (``estimated``) exactly as the web always has; the audio worker makes the one provider call. Agent callers pass
+    ``origin`` (the row's ``created_via``/``mcp_*`` fields) and ``admit(values)``, which runs after the audio snapshot is
+    written, in the transaction that creates the row (running-job cap, rate and budget checks), so its locks are never
+    held during storage IO; its refusal comes back as ``AdmissionRefused`` and leaves an unreferenced snapshot.
+    ``idempotency_key`` is the client's raw key: a repeat with the same values returns the first row and writes no
+    second audio snapshot. Raises ``MediaTooLargeError`` or ``InvalidAudioType`` for a bad input file.
+    """
+    from apps.media.audio_inputs import capture_audio_input
+    from apps.media.storage import get_storage
+    from . import submission
+    submission.refuse_hidden_project(actor, {'projectId': project_id})
+    if not transcription_available():
+        raise submission.Refused(400, {'error': 'Gemini audio transcription is switched off.'}, code='MODEL_UNAVAILABLE')
+    model = getattr(settings, 'AUDIO_TRANSCRIPTION_MODEL', 'gemini-2.5-flash')
+    identifier, now = uuid.uuid4(), now_ms()
+    key = submission.receipt_key(idempotency_key, actor.id)
+    created = {}
+
+    def create():
+        label = f'Gemini ({model})'
+        snapshot = capture_audio_input(get_storage(), ref, identifier, model=model, name=name)
+        submission.admitted(admit, {'id': str(identifier), 'kind': 'audio', 'model': label, 'costCents': 0})
+        # Commit before worker I/O; callers only wait for durable results.
+        created['row'] = persist_audio_intent(dict(id=identifier, kind='audio', status='queued', prompt='', model=label,
+            aspect_ratio='audio', reference_audios=[ref], project_id=project_id, user_id=actor.id, cost_cents=0,
+            cost_basis='estimated', created_at=now, updated_at=now, provider_status=AUDIO_READY,
+            submission_input=snapshot, **(origin or {})))
+        return {'id': str(identifier)}
+
+    from apps.library.services import idempotency
+    if key is None:
+        with transaction.atomic():
+            create()
+        return created['row']
+    try:
+        receipt = idempotency.execute('AUDIO_TRANSCRIPTION', {'ref': ref, 'name': name, 'projectId': project_id}, create,
+                                      actor_id=actor.id, idempotency_key=key)
+    except idempotency.OrganizationError as error:
+        raise submission.receipt_refused(error) from None
+    return created.get('row') or Generation.objects.get(pk=receipt['id'])
 
 
 def transcribe_claimed(claimed, provider, encoded, mime, model, *, signal):

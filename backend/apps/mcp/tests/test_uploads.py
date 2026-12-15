@@ -270,7 +270,8 @@ class UploadToolTests(StorageMixin, McpCase):
         wav = audio(5)
         data_url = 'data:audio/wav;base64,' + base64.b64encode(wav).decode()
         sound = self.ready(self.upload({'dataBase64': data_url}))
-        self.assertEqual((sound['kind'], sound['contentType'], sound['usableIn']), ('audio', 'audio/wav', ['generate_video.referenceAudioIds']))
+        self.assertEqual((sound['kind'], sound['contentType'], sound['usableIn']),
+                         ('audio', 'audio/wav', ['generate_video.referenceAudioIds', 'transcribe_audio.audioId']))
         self.assertEqual(self.storage.read(UploadSession.objects.get(pk=sound['id']).key), wav)
         for arguments, text in (({'dataBase64': base64.b64encode(self.png).decode()}, 'contentType is required'),
                                 ({'dataBase64': 'not base64!', 'contentType': 'image/png'}, 'not valid base64'),

@@ -8,12 +8,14 @@ The quote is the user price of the web estimate (``apps.generation.cost_basis``)
 """
 from apps.generation.model_registry import model_definition
 from apps.generation.provider_cost import reconciles_from_tokens
+from apps.generation.providers.gemini_options import MAX_REFERENCE_FILES, MAX_REFERENCE_VIDEOS
 from apps.generation.models import Generation
 from apps.generation.services import submission
 from apps.library.models import Folder
 from apps.media.models import UploadSession
 from apps.mcp_auth import controls
 from apps.projects.models import Project
+from apps.projects import visibility
 from .. import catalog, errors, paid, quotes, results
 from ..registry import REGISTRY, URL_EXPIRY, USER_DATA, ToolResult, obj, register
 from ..runtime import db
@@ -100,11 +102,11 @@ def image_schema():
         'resolution': {'enum': union(models, 'resolutions'), 'description': 'Per-model values in list_models.'},
         'seed': SEED,
         'imageGenerationOptions': generation_options_schema(models),
-        'documentReferenceIds': upload_references(20, 'PDF or plain-text document'),
-        'videoReferenceIds': upload_references(10, 'MP4, MOV or WebM video'),
+        'documentReferenceIds': upload_references(MAX_REFERENCE_FILES, 'PDF or plain-text document'),
+        'videoReferenceIds': upload_references(MAX_REFERENCE_VIDEOS, 'MP4, MOV or WebM video'),
         'referenceIds': references(max((m.get('capabilities', {}).get('maxReferenceImages', 0) for m in models), default=0), 'image'),
         'imageQuality': {'enum': union(models, 'qualities'), 'description': 'Per-model quality choices from list_models; defaults to high where supported.'},
-        'imageBackground': {'enum': union(models, 'backgrounds'), 'description': 'Per-model background choices from list_models; defaults to opaque where supported; transparent requires PNG.'},
+        'imageBackground': {'enum': union(models, 'backgrounds'), 'description': 'Per-model background choices and defaults from list_models. Transparent requires PNG. Omit for layer decomposition.'},
         'task': {'enum': ['SVG_LAYERING'] if any(m.get('capabilities', {}).get('svgLayering') for m in models) else [],
                  'description': 'SVG_LAYERING returns an editable SVG output. Only for models advertising svgLayering; cannot combine with mask or layers.'},
         'layers': {**obj({'maxImages': {'type': 'integer', 'minimum': min((v['minImages'] for v in limits), default=2),
@@ -120,6 +122,9 @@ def video_schema():
     models = models_of('video', blocks=False)
     durations = [value for m in models for value in m.get('capabilities', {}).get('durations', [])]
     ranges = [m['capabilities']['durationRange'] for m in models if m.get('capabilities', {}).get('durationRange')]
+    ratios = union(models, 'aspectRatios')
+    if any(model['id'] == 'seedance-25' for model in models):
+        ratios.append('adaptive')
     def most(key):
         return max((m.get('capabilities', {}).get(key, 0) for m in models), default=0)
     return obj({
@@ -132,7 +137,7 @@ def video_schema():
                             'description': 'Per-model lengths in list_models; input-driven models take their length from the input.'},
         'resolution': {'enum': union(models, 'resolutions'),
                        'description': 'Per-model values in list_models; omitted means the final quality (1080p where offered).'},
-        'aspectRatio': {'enum': union(models, 'aspectRatios'), 'description': 'Per-model values in list_models.'},
+        'aspectRatio': {'enum': ratios, 'description': 'Per-model values in list_models. Seedance 2.5 Edit and Extend use adaptive, as do 4K frame tasks.'},
         'generateAudio': {'type': 'boolean', 'description': 'Generate a soundtrack (models with audio; default on).'},
         'draft': {'type': 'boolean', 'description': 'Seedance 2.5 Draft: a cheap 480p preview you can later finalize.'},
         'bitrateMode': {'enum': ['standard', 'high'] if any(m.get('capabilities', {}).get('bitrate') for m in models) else [],
@@ -165,10 +170,16 @@ def canonical(kind, arguments):
     chosen = catalog.defaults(model)
     if values.get('draft') and model.get('capabilities', {}).get('draft'):
         chosen['resolution'] = '480p'          # Seedance 2.5 drafts render at 480p only
-    if model['id'] == 'seedance-25' and values.get('resolution') == '4k' and (values.get('mode') in ('edit', 'extend') or values.get('firstFrameId')):
+    adaptive = model['id'] == 'seedance-25' and (values.get('mode') in ('edit', 'extend') or
+                                                (values.get('resolution') == '4k' and values.get('firstFrameId')))
+    if adaptive:
         chosen['aspectRatio'] = 'adaptive'
+    elif values.get('aspectRatio') == 'adaptive':
+        raise errors.ToolError(errors.INVALID_INPUT, 'Adaptive aspect ratio requires Seedance 2.5 Edit, Extend or a 4K frame task.')
     if values.get('mode') == 'edit':
         chosen.pop('durationSeconds', None)    # an edit keeps the clip's length
+    if kind == 'image' and 'layers' in values:
+        chosen.pop('imageBackground', None)
     for key, value in chosen.items():
         if value is not None:
             values.setdefault(key, value)
@@ -186,8 +197,9 @@ def reference_urls(user, ids, kind, name):
     if name in UPLOAD_ONLY:
         rows = {}
     else:
+        visible = visibility.visible(user, Generation.objects.filter(pk__in=ids))
         rows = {str(pk): (row_kind, status, url) for pk, row_kind, status, url in
-                Generation.objects.filter(pk__in=ids).values_list('id', 'kind', 'status', 'url')}
+                visible.values_list('id', 'kind', 'status', 'url')}
     files = {str(row.id): row for row in UploadSession.objects.filter(pk__in=set(ids) - set(rows), actor_id=user.id)}
     found = []
     for identifier in ids:
@@ -295,7 +307,8 @@ PAID_RESULT = (' Cheap jobs start at once; above your auto-approve amount the re
     name='generate_image', title='Generate an image', scope='veevee.generate', read_only=False, idempotent=True, open_world=True,
     description=('Create an image. By default waits up to 45 s and returns the finished image; pass wait=false to start it '
                  'and get the id at once.\n'
-                 'Pick the model and its options from list_models; omitted options use the defaults listed there.'
+                 'Pick the model and its options from list_models; omitted options use the defaults listed there. '
+                 'When a Nano Banana 3 result includes imageThread, use get_image_thread and refine_image for follow-up turns.'
                  + PAID_RESULT + 'A result still running names the exact get_generation call that keeps waiting. '
                  + URL_EXPIRY + ' ' + USER_DATA),
     input_schema=image_schema, output_schema=results.RESULT_SCHEMA)
@@ -322,7 +335,7 @@ ESTIMATE_SCHEMA = results.obj({**results.QUOTE_SCHEMA['properties'], 'autoApprov
 
 @register(
     name='estimate_cost', title='Estimate cost', scope='veevee.read', read_only=True,
-    description=('Price a generate, upscale_media or finalize_draft call without running it. Pass the tool name and the exact arguments you would send; '
+    description=('Price a generate, refine_image, upscale_media or finalize_draft call without running it. Pass the tool name and the exact arguments you would send; '
                  'returns a quote token.\n'
                  'Nothing is created or charged. autoApproves says whether that call would start without a quote. Pass '
                  'quote.token as quoteToken in the real call (with confirmedByUser: true once the user approved, when '

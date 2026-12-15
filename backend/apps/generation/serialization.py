@@ -74,6 +74,8 @@ def generation_item(row, filename=None, chains=None):
         from .services.mask_regions import chain, public_chain
         if chain(row):
             result.update(public_chain(row, chains))
+    if row.image_parent_id and (row.submission_input or {}).get('threadSeed'):
+        result['imageThreadContextReset'] = True
     # Transcriptions list under their file name, as the transcription response describes them.
     if row.kind == 'audio' and isinstance(row.submission_input, dict) and row.submission_input.get('operation') == 'audio-transcription':
         original = row.submission_input.get('originalName')

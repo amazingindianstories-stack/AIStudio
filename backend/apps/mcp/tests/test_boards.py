@@ -1,8 +1,10 @@
 """Board tools over both protocol eras: list, get, read items, add, change and delete, roles, scopes and credits."""
+from unittest import mock
 from uuid import uuid4
 
 from apps.canvas.models import BoardMember, CanvasBoard
 from apps.canvas.serialization import empty_state
+from apps.common.leases import now_ms
 from apps.mcp import errors
 from apps.mcp.registry import REGISTRY
 from apps.mcp_auth import policy
@@ -109,5 +111,9 @@ class BoardToolTests(McpCase):
         original = policy.BOARD_CREDITS
         policy.BOARD_CREDITS = (policy.BOARD_COSTS['write'], 60)
         self.addCleanup(setattr, policy, 'BOARD_CREDITS', original)
+        # Both calls must land in the same fixed window; a real clock can cross a window boundary between them.
+        clock = mock.patch('apps.mcp_auth.controls.now_ms', return_value=now_ms())
+        clock.start()
+        self.addCleanup(clock.stop)
         self.assert_structured(self.call(self.raw, 'add_board_items', {'boardId': BOARD, 'items': [STICKY]}), self.schema('add_board_items'))
         self.assertTrue(self.call(self.raw, 'add_board_items', {'boardId': BOARD, 'items': [STICKY]}).is_error)

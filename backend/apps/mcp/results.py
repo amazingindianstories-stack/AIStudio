@@ -26,7 +26,7 @@ REFERENCE_ROLES = (('referenceImages', 'image'), ('referenceVideos', 'video'), (
 PARAMS = (('aspectRatio', 'aspectRatio'), ('resolution', 'resolution'), ('duration', 'durationSeconds'), ('seed', 'seed'),
           ('generateAudio', 'generateAudio'), ('draftMode', 'draft'), ('bitrateMode', 'bitrateMode'), ('videoTaskMode', 'mode'),
           ('upscaleParams', 'upscale'), ('imageQuality', 'imageQuality'), ('imageBackground', 'imageBackground'),
-          ('imageLayers', 'layers'))
+          ('imageLayers', 'layers'), ('imageGenerationOptions', 'imageGenerationOptions'), ('trackCharacters', 'trackCharacters'))
 QUEUE_REASONS = (('heldForProvider', 'lane_full'), ('heldForConcurrency', 'user_limit'), ('heldForBudget', 'budget'),
                  ('heldForAuthentication', 'needs_review'))
 FULL_VARIANTS = ('original', 'preview', 'thumbnail', 'poster')
@@ -54,7 +54,7 @@ NEXT_SCHEMA = obj({'tool': STRING, 'arguments': {'type': 'object'}, 'afterSecond
                   ('tool', 'arguments', 'why'))
 URLS_SCHEMA = obj({variant: nullable(STRING) for variant in FULL_VARIANTS}, ())
 OUTPUT_SCHEMA = obj({
-    'role': {'enum': ['primary', 'layer', 'svg']}, 'filename': STRING, 'mimeType': STRING,
+    'role': {'enum': ['primary', 'layer', 'svg', 'additional']}, 'filename': STRING, 'mimeType': STRING,
     'durationSeconds': nullable(INTEGER), 'width': nullable(INTEGER), 'height': nullable(INTEGER), 'bytes': nullable(INTEGER),
     'urls': URLS_SCHEMA, 'urlsExpireAt': nullable(STRING), 'resourceUri': STRING,
     'layerIndex': INTEGER, 'zIndex': nullable(INTEGER), 'label': STRING,
@@ -85,6 +85,14 @@ GENERATION_SCHEMA = obj({
     'related': obj({'draftId': nullable(STRING), 'finalIds': {'type': 'array', 'items': STRING},
                     'upscaleSourceId': nullable(STRING)}),
     'resourceUri': STRING, 'createdVia': {'enum': ['web', 'mcp', 'agent']},
+    'imageThread': obj({'id': UUID, 'parentId': nullable(UUID), 'expiresAt': nullable(STRING), 'contextReset': BOOLEAN}),
+    'details': obj({
+        'text': {**STRING, 'description': 'Text the model wrote with the image (responseMode textAndImage or search).'},
+        'thoughtSummaries': {'type': 'array', 'items': STRING},
+        'groundingSources': {'type': 'array', 'items': {'type': 'object'}},
+        'groundingSupports': {'type': 'array', 'items': {'type': 'object'}},
+        'searchEntryPoint': {**STRING, 'description': 'Google Search Suggestions markup; a client that shows grounded results must render it.'},
+        'transcript': {**STRING, 'description': 'The finished transcription of an audio file.'}}, ()),
 }, ('id', 'name', 'kind', 'model', 'modelName', 'status', 'progress', 'queue', 'prompt', 'params', 'location', 'favorite',
     'createdBy', 'createdAt', 'completedAt', 'cost', 'canCancel', 'error', 'outputs', 'related', 'resourceUri', 'createdVia'))
 QUOTE_SCHEMA = obj({'token': STRING, 'costCents': INTEGER, 'display': STRING, 'expiresAt': STRING, 'summary': STRING,
@@ -128,6 +136,10 @@ def context(items, *, detail):
         'folders': folder_paths({item['folderId'] for item in items if item.get('folderId')}),
         'users': {str(pk): name or email for pk, name, email in User.objects.filter(pk__in=user_ids).values_list('id', 'name', 'email')},
         'via': {str(pk): via for pk, via in GenerationRow.objects.filter(pk__in=ids).values_list('id', 'created_via')},
+        # How an image job was asked for: its task (SVG_LAYERING, UPSCALE) and whether a hard mask drove the edit.
+        'tasks': {str(pk): {'task': task, 'maskEdited': bool(mask)} for pk, task, mask in GenerationRow.objects.filter(
+            pk__in=ids, kind='image').values_list('id', 'submission_input__task', 'submission_input__maskEdit')
+            if isinstance(task, str) or mask},
         'finals': {}, 'urls': {}, 'queue': {},
         # The source generation an upscale recorded at submission (older upscales recorded none).
         'sources': {str(pk): source for pk, source in GenerationRow.objects.filter(
@@ -182,7 +194,7 @@ def output_of(item, resolved, *, variants):
     filename = item.get('filename') or f"{item['id']}.bin"
     urls = resolved['urls'] if resolved else {}
     return {'role': 'primary', 'filename': filename, 'mimeType': links.mime_type(item, filename),
-            'durationSeconds': item.get('duration') if item['kind'] in ('video', 'audio') else None,
+            'durationSeconds': item.get('duration') if item['kind'] in ('video', 'audio', 'depth') else None,
             'width': resolved and resolved['width'], 'height': resolved and resolved['height'],
             'bytes': resolved and resolved['bytes'],
             'urls': {variant: urls.get(variant) for variant in variants},
@@ -195,9 +207,8 @@ def outputs_of(item, resolved, *, variants, until=None):
     outputs = [output_of(item, resolved, variants=variants)]
     if variants == SUMMARY_VARIANTS:
         return outputs
-    layers = item.get('layers')
-    if not isinstance(layers, list):
-        return outputs
+    layers = item.get('layers') if isinstance(item.get('layers'), list) else []
+    extras = item.get('additionalImages') if isinstance(item.get('additionalImages'), list) else []
     stem = (item.get('filename') or item['id']).rsplit('.', 1)[0]
     pieces = []
     for index, layer in enumerate(layers):
@@ -206,9 +217,14 @@ def outputs_of(item, resolved, *, variants, until=None):
         svg = layer.get('mimeType') == 'image/svg+xml' or layer['url'].split('?', 1)[0].endswith('.svg')
         filename = f'{stem}_editable_svg.svg' if svg else f'{stem}_layer_{index + 1}.png'
         pieces.append((index, layer, svg, {**item, 'url': layer['url'], 'filename': filename}))
+    for index, extra in enumerate(extras):
+        # Further images of the same response (a draft the model rendered on the way), kept beside the answer image.
+        if isinstance(extra, dict) and isinstance(extra.get('url'), str):
+            extension = 'jpg' if extra['url'].split('?', 1)[0].endswith(('.jpg', '.jpeg')) else 'png'
+            pieces.append((len(layers) + index, extra, None, {**item, 'url': extra['url'], 'filename': f'{stem}_additional_{index + 1}.{extension}'}))
     signed = {}
-    for svg in (False, True):
-        group = [piece for piece in pieces if piece[2] == svg]
+    for svg in (False, True, None):
+        group = [piece for piece in pieces if piece[2] is svg]
         if group:
             found = links.resolve_many([piece[3] for piece in group], ('original',) if svg else variants,
                                        measure='original' in variants, until=until)
@@ -217,6 +233,10 @@ def outputs_of(item, resolved, *, variants, until=None):
         if signed[index] is None:
             continue
         output = output_of(piece, signed[index], variants=('original',) if svg else variants)
+        if svg is None:
+            output.update(role='additional', layerIndex=index - len(layers), zIndex=None, resourceUri=resource_uri(item['id']))
+            outputs.append(output)
+            continue
         output.update(role='svg' if svg else 'layer', layerIndex=index, zIndex=layer.get('zIndex'),
                       resourceUri=resource_uri(item['id']))
         for key in ('label', 'boundingBox', 'textRecognition'):
@@ -242,6 +262,20 @@ def cost_of(item, via):
     return cost
 
 
+DETAIL_FIELDS = (('generatedText', 'text'), ('thoughtSummaries', 'thoughtSummaries'), ('groundingSources', 'groundingSources'),
+                 ('groundingSupports', 'groundingSupports'), ('searchEntryPoint', 'searchEntryPoint'))
+
+
+def details_of(item):
+    """What the web's detail view reads besides the media: the model's text, thought summaries and search grounding
+    (Nano Banana 3), and an audio transcription's transcript. Additional images are ``outputs`` with role "additional"."""
+    found = {name: item[field] for field, name in DETAIL_FIELDS if item.get(field)}
+    transcript = (item.get('productionMetadata') or {}).get('transcript')
+    if item['kind'] == 'audio' and transcript:
+        found['transcript'] = transcript
+    return found
+
+
 def generation_of(item, found, resolved, *, detail, until=None):
     definition = model_definition(item['model']) or {}
     filename = item.get('filename')
@@ -261,7 +295,8 @@ def generation_of(item, found, resolved, *, detail, until=None):
         'progress': {'percent': percent, 'message': message} if active and (percent is not None or message) else None,
         'queue': queue_of(found['queue'].get(item['id'])) if status == 'queued' else None,
         'prompt': item['prompt'],
-        'params': {name: item[field] for field, name in PARAMS if item.get(field) is not None},
+        'params': {**{name: item[field] for field, name in PARAMS if item.get(field) is not None},
+                   **found['tasks'].get(item['id'], {})},
         'location': {'projectId': item.get('projectId'), 'projectName': found['projects'].get(item.get('projectId')),
                      'folderId': item.get('folderId'), 'folderPath': found['folders'].get(item.get('folderId'))},
         'favorite': bool(item['isFavorite']),
@@ -281,7 +316,16 @@ def generation_of(item, found, resolved, *, detail, until=None):
         'createdVia': found['via'].get(item['id']) if found['via'].get(item['id']) in AGENT_ORIGINS else 'web',
     }
     if detail == 'full':
+        if item.get('imageThreadId'):
+            result['imageThread'] = {
+                'id': item['imageThreadId'], 'parentId': item.get('imageParentId'),
+                'expiresAt': iso(item.get('interactionExpiresAt')),
+                'contextReset': bool(item.get('imageThreadContextReset')),
+            }
         result['references'] = references
+        details = details_of(item)
+        if details:
+            result['details'] = details
     return result
 
 

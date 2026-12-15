@@ -87,9 +87,10 @@ Scopes come from `agent-access.md`. Each tool declares its scope, schemas and an
 
 | Scope | Tool | Notes |
 |---|---|---|
-| `veevee.read` | `list_models` | Available models only (`generation/availability.py`) with registry inputs, enums and defaults, live prices from `pricing`, measured `typicalSeconds` (p50-p90 of 7 days, cached 10 minutes); upscale models included |
-| | `estimate_cost` | Prices a generate, upscale or finalize call and returns a quote without running it |
+| `veevee.read` | `list_models` | Available image, video and upscale models with registry inputs, live prices and measured `typicalSeconds`. `mediaJobs` describes available audio and depth tools |
+| | `estimate_cost` | Prices a generate, refine, upscale or finalize call and returns a quote without running it |
 | | `get_generation` | One generation with the shared library visibility; can wait for it |
+| | `get_image_thread` | Read Nano Banana 3 refinement turns and find the current parent generation |
 | | `search_generations` | Every library filter, keyset cursor and SQL total, plus opt-in name search and `includeSubfolders` (500 folders at most) |
 | | `get_download_links` | Up to 50 ids; original, preview, thumbnail or poster; primary and layer/SVG outputs with fresh links; per-item errors |
 | | `list_folders` | Projects and folder tree with SQL item counts; never creates "My Project" |
@@ -98,8 +99,11 @@ Scopes come from `agent-access.md`. Each tool declares its scope, schemas and an
 | | `get_export` | Owner only; status and a fresh download link |
 | | `view_media`, `read_document` | Agents tab only; one of the user's own uploads, or any finished generation of the shared library, by id, through one bounded Gemini media sub-call (usage purpose `media`), or a text, markdown or docx file's own text; the result is quoted untrusted data (`apps/agents/media.py`) |
 | `veevee.generate` | `generate_image`, `generate_video` | Every available model, including OmniHuman 2.0 with an uploaded image and audio, and Kling behind `VEEVEE_KLING` |
+| | `refine_image` | Start a paid follow-up to a finished Nano Banana 3 turn that the caller owns |
 | | `upscale_media` | Every Magnific image/video model and registry image models advertising `inputs.upscale` (Nano Banana 3 direct 2K/4K/8K), from a finished generation or the caller's own upload. Magnific remains the default |
 | | `finalize_draft` | Seedance 2.5 draft to its 1080p final (or explicit 4k) |
+| | `transcribe_audio` | Gemini transcript of the caller's own audio upload; booked at 0 cents, as on the web |
+| | `generate_depth` | Depth Anything map of the caller's own video upload on the local GPU worker; free |
 | | `cancel_generation` | Owner or admin; destructive |
 | | `upload_reference` | Image, audio, video or PDF/plain-text document references; returns an id the generate tools accept |
 | `veevee.organize` | `set_favorite`, `set_flagged`, `create_folder`, `rename_folder`, `move_folder` | Folder engine and history writes with optimistic versions (`expectedVersion` is required over MCP) |
@@ -134,9 +138,66 @@ link. No persistent media URLs are exposed as layer metadata. Library summaries 
 `set_flagged` sets the shared review flag and optional reason through `patch_metadata`; unflagging clears the reason.
 Generation reads include `flagged` and `flagReason`.
 
+`get_generation` (detail) also returns `details` when the row has them: the model's `text`, `thoughtSummaries`,
+`groundingSources`, `groundingSupports` and `searchEntryPoint` (Nano Banana 3), or an audio row's `transcript`. Further
+images of the same response are `outputs` with `role: "additional"` (also in `get_download_links`). `params` echoes
+`imageGenerationOptions`, the image `task` and `maskEdited`. Summaries (`search_generations`) carry none of these.
+
+### Output format
+
+Models with a registry `format` control (Nano Banana 3) request lossless PNG unless `imageGenerationOptions.format`
+says `auto` or `jpeg`. The default is set by the shared `gemini.build_payload`. Hard-mask edits and layers
+always request PNG; upscale and SVG layering keep the provider's output. `list_models` advertises
+`output.defaultMimeType: "image/png"` for those models, and result `mimeType` always comes from the stored master.
+
+### Nano Banana 3 image refinement
+
+`list_models` advertises `inputs.imageThread` on Nano Banana 3. Start with `generate_image`. A result with
+`generation.imageThread` belongs to a thread. Call `get_image_thread` with any turn's generation ID. When
+`canContinue` is true, pass its `parentId` and the follow-up `prompt` to `refine_image`. The turn inherits the
+parent's location and output settings. Use `estimate_cost` with tool `refine_image` for the web's per-turn price.
+The regular quote, approval and spending limits apply. Keep the new generation ID to wait, cancel or download it
+with the existing tools.
+
+Stored provider sessions expire seven days after each turn. The shared web and MCP service allows one queued or
+running turn per thread. As context grows, the service can start a fresh session from the parent image or use
+a single image edit when the new session would be too large as well. In either case the new generation reports
+`imageThread.contextReset: true`. Read a failed turn with `get_generation` for its public error and consult
+`get_image_thread` for the current parent before trying another refinement.
+
+### Seedance frame continuation
+
+Use an image ID in `firstFrameId` to continue a shot. For an existing video, extract its last frame from the
+original download and upload that image with `upload_reference`. Use the returned reference ID as
+`firstFrameId`. An optional `lastFrameId` sets the destination frame. Frame tasks and general media references
+are mutually exclusive. Seedance 2.5 Edit, Extend and 4K frame jobs use the adaptive aspect ratio.
+Generate, Edit, Extend, Draft and draft-to-final masters stay in the provider's native MOV format.
+
+### Registry parity
+
+`apps/mcp/tests/test_catalog_parity.py` maps every registry capability to the `list_models` input that advertises it
+(or marks it priced or an operator policy) and fails when a new capability has no mapping. Not exposed on purpose:
+`batchCount` (call the tool again; each call is quoted and admitted), `videoBestOf` (operator env policy) and
+text/board jobs.
+
+The `mediaJobs` array in `list_models` names each available upload-based tool and shows its arguments, estimated
+cost and output. These tools are exposed to MCP clients with `veevee.generate`:
+
+- `transcribe_audio` (an `audio-reference` upload) calls `audio_submission.submit_transcription`, the same service
+  the web transcribe view uses. It books exactly what the web books today, cost 0 with basis `estimated`; no
+  separate price exists. The audio worker makes the one provider call.
+- `generate_depth` (a `video-reference` upload) calls `workers.depth_submission.submit_depth`, the web enqueue's
+  service, with the same queueing (one user may hold `DEPTH_QUEUE_LIMIT` queued or running jobs; the single GPU
+  worker claims FIFO). It spends nothing and does not wait by default.
+
+Both run through `paid.run` with cost 0 (always auto-approved, no quote), and `controls.admit_paid_submission` runs
+in the row's transaction, so the agent's rate limits count them like any job, a transcription takes a
+running-job slot (a depth map does not: it cannot be cancelled and `DEPTH_QUEUE_LIMIT` bounds it), and an
+`idempotencyKey` replay returns the first row (a transcription replay writes no second audio snapshot).
+
 ### Paid calls
 
-`apps/mcp/paid.py` is the one path for `generate_image`, `generate_video`, `upscale_media` and `finalize_draft`:
+`apps/mcp/paid.py` is the one path for `generate_image`, `generate_video`, `refine_image`, `upscale_media` and `finalize_draft`:
 
 1. Validate and price with the web's rules (`generation/services/submission.py` quote services). Seedance 2.5 is
    priced at the higher of the web estimate and its current token estimate (`mcp_auth.controls.booked_cents`):

@@ -6,6 +6,7 @@ from django.test import SimpleTestCase, override_settings
 
 from apps.generation.models import Generation
 from apps.generation.model_registry import model_definition
+from apps.generation.services import submission
 from apps.mcp import catalog, results
 from apps.mcp.registry import REGISTRY
 from apps.mcp_auth.principal import authenticate_bearer
@@ -111,7 +112,7 @@ class ProductParityTests(StorageMixin, McpCase):
                 url=self.store(f'generations/{name}-4k.png', data, 'image/png'), user_id=self.user.id, created_at=1, updated_at=1)
         _, row = self.start('generate_image', {'model': 'nano-banana-3', 'prompt': 'Replace the masked area',
                                                'baseImageId': str(images['base'].id), 'maskImageId': str(images['mask'].id)})
-        self.assertEqual(row.submission_input['generationOptions'], {'background': 'opaque'})
+        self.assertEqual(row.submission_input['generationOptions'], {'background': 'auto'})
         deps = Dependencies()
         deps.assets, deps.pricing = [], []
         deps.assemble = Mock(return_value={'instruction': 'Replace the masked area', 'groups': []})
@@ -142,8 +143,35 @@ class ProductParityTests(StorageMixin, McpCase):
         self.assertEqual(banana['layerDecomposition'], model_definition('nano-banana-3')['capabilities']['layerDecomposition'])
         self.assertEqual(banana['upscale']['params']['resolution']['enum'], ['2K', '4K', '8K'])
         self.assertEqual(banana['layers']['maxImages']['default'], 4)
+        self.assertNotIn('textRecognition', banana['layers'])
+        self.assertIn('textRecognition', models['seedream-5-5']['inputs']['layers'])
         self.assertEqual(models['gpt-image-2-5-sunburst']['inputs']['imageSizes'], model_definition('gpt-image-2-5-sunburst')['capabilities']['imageSizes'])
         self.assertEqual(models['seedream-5-5']['inputs']['imageBackground']['enum'], ['opaque', 'transparent'])
+        self.assertEqual(models['nano-banana-pro']['inputs']['maxReferenceImages'], 14)
+        self.assertEqual(banana['imageBackground']['default'], 'auto')
+        self.assertEqual(banana['multimodalReferences']['maxFiles'], 20)
+        self.assertEqual(models['seedance-25']['output']['mimeTypes'], ['video/quicktime'])
+
+    def test_seedance_4k_frame_adaptive_ratio_and_quote_match_web(self):
+        arguments = {'model': 'seedance-25', 'prompt': 'A camera pans left', 'resolution': '4k',
+                     'firstFrameId': str(self.source.id), 'wait': False}
+        web = submission.quote_generation(self.user, 'video', {
+            'model': 'Seedance 2.5', 'prompt': arguments['prompt'], 'resolution': '4k', 'firstFrame': self.source.url,
+            'aspectRatio': 'adaptive', 'duration': 5, 'bitrateMode': 'high', 'generateAudio': True,
+        })
+        explicit = self.call(self.raw, 'estimate_cost', {'tool': 'generate_video',
+                             'arguments': {**arguments, 'aspectRatio': 'adaptive'}})
+        self.assertFalse(explicit.is_error, explicit.content)
+        self.assertEqual(explicit.structured_content['costCents'], web['priceCents'])
+        invalid = self.call(self.raw, 'estimate_cost', {'tool': 'generate_video',
+                            'arguments': {**arguments, 'resolution': '1080p', 'aspectRatio': 'adaptive'}})
+        self.assert_tool_error(invalid, 'INVALID_INPUT')
+        result = self.call(self.raw, 'generate_video', {**arguments, 'quoteToken': explicit.structured_content['token'],
+                                                       'confirmedByUser': True})
+        self.assert_structured(result, results.RESULT_SCHEMA)
+        row = Generation.objects.get(pk=result.structured_content['generation']['id'])
+        self.assertEqual((row.aspect_ratio, row.resolution, row.bitrate_mode, row.price_cents),
+                         ('adaptive', '4k', 'high', web['priceCents']))
 
     def test_layer_and_svg_downloads_preserve_bytes_and_composition_metadata(self):
         layer = png_bytes(12, 16)
@@ -237,3 +265,53 @@ class RegistrySchemaTests(SimpleTestCase):
         self.assertEqual(catalog.upscale_parameters(altered)['scaleFactor']['enum'], ['2x'])
         with self.assertRaises(errors.ToolError):
             upscale_params(altered, {'scaleFactor': '4x'})
+
+
+class ResultDetailTests(StorageMixin, McpCase):
+    """What the web's detail view shows beside the media reaches the agent: text, thoughts, grounding, extra images."""
+    def setUp(self):
+        super().setUp()
+        self.use_storage()
+        self.raw = self.token(scopes=('veevee.read',))
+        extra = self.store('generations/answer/extra-1.png', png_bytes(20, 10), 'image/png')
+        self.row = Generation.objects.create(
+            id=uuid.uuid4(), kind='image', status='succeeded', model='Nano Banana 3', prompt='synthetic grounded answer',
+            url=self.store('generations/answer.png', png_bytes(), 'image/png'), user_id=self.user.id, created_at=1, updated_at=1,
+            submission_input={'task': 'SVG_LAYERING', 'imageGenerationOptions': {'format': 'png'}},
+            provider_usage={'generatedText': 'Here is the answer.', 'thoughtSummaries': ['Considered framing.'],
+                            'groundingSources': [{'uri': 'https://example.org/a', 'title': 'A'}],
+                            'searchEntryPoint': '<div>Search</div>',
+                            'additionalImages': [{'url': extra, 'width': 20, 'height': 10}]})
+
+    def test_get_generation_returns_details_additional_outputs_and_param_echoes(self):
+        for era in ERAS:
+            with self.subTest(era=era):
+                response = self.call(self.raw, 'get_generation', {'id': str(self.row.id), 'wait': False}, era)
+                self.assert_structured(response, results.RESULT_SCHEMA)
+                generation = response.structured_content['generation']
+                self.assertEqual(generation['details'], {
+                    'text': 'Here is the answer.', 'thoughtSummaries': ['Considered framing.'],
+                    'groundingSources': [{'uri': 'https://example.org/a', 'title': 'A'}], 'searchEntryPoint': '<div>Search</div>'})
+                self.assertEqual([output['role'] for output in generation['outputs']], ['primary', 'additional'])
+                extra = generation['outputs'][1]
+                self.assertEqual(extra['mimeType'], 'image/png')
+                self.assertEqual(self.storage.read(granted_key(extra['urls']['original'])), png_bytes(20, 10))
+                self.assertEqual(generation['params']['task'], 'SVG_LAYERING')
+                self.assertEqual(generation['params']['maskEdited'], False)
+
+    def test_download_links_include_additional_images_and_summaries_stay_small(self):
+        links = self.call(self.raw, 'get_download_links', {'ids': [str(self.row.id)], 'variants': ['original']})
+        self.assertFalse(links.is_error, links.content)
+        self.assertEqual([o['role'] for o in links.structured_content['items'][0]['outputs']], ['primary', 'additional'])
+        summary = self.call(self.raw, 'search_generations', {'text': 'synthetic grounded'})
+        item = summary.structured_content['items'][0]
+        self.assertEqual(len(item['outputs']), 1)
+        self.assertNotIn('details', item)
+
+    def test_a_row_without_details_has_none(self):
+        plain = Generation.objects.create(id=uuid.uuid4(), kind='image', status='succeeded', model='Nano Banana 3', prompt='plain',
+                                          url=self.store('generations/plain.png', png_bytes(), 'image/png'),
+                                          user_id=self.user.id, created_at=2, updated_at=2)
+        found = self.call(self.raw, 'get_generation', {'id': str(plain.id), 'wait': False})
+        self.assertNotIn('details', found.structured_content['generation'])
+        self.assertEqual(len(found.structured_content['generation']['outputs']), 1)

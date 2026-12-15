@@ -18,7 +18,7 @@ def not_found(identifier):
 
 def detail(identifier, *, until=None, user=None):
     """``(item, Generation)`` for an id, with fresh links; None when no generation has that id."""
-    item = reads.get_generation(identifier, user=user)
+    item = reads.get_generation(identifier, user=user, detail=True)
     return (item, results.generations([item], until=until)[0]) if item else None
 
 
@@ -51,6 +51,8 @@ async def generation_reply(call, found, *, quote=None, note=None, include_previe
                  'Returns the same result as the generate tools: outcome "running" comes with the exact call that keeps '
                  'waiting; "failed" and "cancelled" are results, not errors. cost.cents is the stored cost (the web\'s '
                  'estimate until reconciled); cost.bookedCents is what the job counts against your spending caps. '
+                 'details holds the model\'s text, thought summaries and search grounding (Nano Banana 3) or an audio '
+                 'transcript; outputs with role "additional" are further images of the same response. '
                  + URL_EXPIRY + ' ' + USER_DATA),
     input_schema=obj({'id': {**results.UUID, 'description': 'The generation id.'},
                       'wait': {'type': 'boolean', 'default': False, 'description': 'Wait for the generation to finish.'},

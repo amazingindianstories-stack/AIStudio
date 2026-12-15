@@ -220,7 +220,8 @@ def get_generations(identifiers, *, media_only=False, user=None, detail=False):
     return {'items': items, 'missing': missing}
 
 
-def get_generation(identifier, user=None):
-    """One generation's public item, or None when the id is malformed or names no generation."""
-    items = get_generations([identifier], user=user)['items']
+def get_generation(identifier, user=None, detail=False):
+    """One generation's public item, or None when the id is malformed or names no generation. ``detail`` adds
+    what the web's detail view reads (generated text, thought summaries, grounding sources, additional images)."""
+    items = get_generations([identifier], user=user, detail=detail)['items']
     return items[0] if items else None
