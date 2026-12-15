@@ -15,6 +15,7 @@ RESPONSE_LIMIT = 256 * 1024 * 1024
 # A chained GET returns every turn's inputs and outputs inline. The margin covers a new turn's text and thoughts.
 CHAIN_BUDGET = RESPONSE_LIMIT - 32 * 1024 * 1024
 LARGEST_8K_BYTES = 155 * 1000 * 1000
+SESSION_TOO_LARGE = 'This image session grew too large to retrieve. Generate a new image to continue.'
 
 
 def uses_session(item):
@@ -151,7 +152,7 @@ def retrieve(task_id, **kwargs):
         if error.code != 'response_too_large':
             raise
         # A chained GET returns every ancestor turn, so the same oversized response would repeat on every poll.
-        failure = ProviderError('This image session grew too large to retrieve. Generate a new image to continue.',
+        failure = ProviderError(SESSION_TOO_LARGE,
                                 code='response_too_large', may_have_submitted=False)
         failure.terminal = True
         raise failure from error

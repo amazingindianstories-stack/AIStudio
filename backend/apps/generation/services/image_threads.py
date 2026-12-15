@@ -10,6 +10,8 @@ from apps.generation.providers import nb3_interactions
 from apps.generation.serialization import generation_item
 from . import submission
 
+SESSION_EXPIRED = 'This image session has expired or was deleted. Generate a new image to continue.'
+
 
 def get_turn(actor, identifier):
     try:
@@ -43,7 +45,7 @@ def parent_for_execution(item):
     parent = Generation.objects.filter(pk=item.image_parent_id, image_thread_id=item.image_thread_id,
                                        user_id=item.user_id, project_id=item.project_id).first()
     if parent is None or not eligible(parent):
-        raise ValueError('This image session has expired or was deleted. Generate a new image to continue.')
+        raise ValueError(SESSION_EXPIRED)
     return parent
 
 
