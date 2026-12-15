@@ -11,7 +11,7 @@ endpoints.
 - Agent access is an admin opt-in per user and off by default: the `mcpEnabled` user limit, set from the
   admin Users tab (Limits dialog, "Agent access (MCP)"). The same dialog revokes every token a user holds and
   their Agents tab grant.
-- `mcpDailyCapCents` (default 2000, $20) and `mcpActiveJobs` (default 4) are ordinary registered limits
+- `mcpDailyCapCents` (default 300000, $3,000; admin maximum 1000000) and `mcpActiveJobs` (default 4) are ordinary registered limits
   (`admin_dashboard/views.py` `LIMITS`, `src/lib/limits.js`): a global default with per-user overrides.
 - `mcpDailyCapCents` is labelled "Agent daily cap" and covers MCP and the Agents tab. `controls.spent_cents` adds
   the user's `agent_llm_usage` cost for the trailing 24 hours (microcents summed, rounded up once to whole cents); a
@@ -47,10 +47,10 @@ endpoints.
   are refusals, recorded in `agent_runs.error.hits`: a second one of the same kind ends the run `failed` with
   `error = {code: 'limit', kind}`. The pause records the refused step's estimate in `error.costCents`, and
   `resume_run` requeues only when that same step fits again.
-- Each grant (a personal access token or one connected app) has its own daily cap (default $10, never above
-  the user cap) and an auto-approve amount (default 25 cents, 0 to 100). Jobs at or below the auto-approve
-  amount start right away unless they cost $1.00 or more: those always need the user's confirmation, whatever
-  the auto-approve amount. Amounts are estimator cents, the unit of `generations.cost_cents`.
+- Each grant (a personal access token or one connected app) has its own daily cap (default $3,000, never above
+  the user cap; the Agents tab grant keeps $10) and an auto-approve amount (default 25 cents, 0 to 100). Jobs at
+  or below the auto-approve amount start right away unless they cost $1.00 or more: those always need the user's
+  confirmation, whatever the auto-approve amount. Amounts are estimator cents, the unit of `generations.cost_cents`.
 
 ## Tokens
 

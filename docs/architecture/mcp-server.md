@@ -140,8 +140,8 @@ Generation reads include `flagged` and `flagReason`.
 
 1. Validate and price with the web's rules (`generation/services/submission.py` quote services). Seedance 2.5 is
    priced at the higher of the web estimate and its current token estimate (`mcp_auth.controls.booked_cents`):
-   a 5 s 1080p final is about $5.06, a 480p draft about $0.53, so with the default $10 grant cap an agent runs
-   about one 1080p final per day unless the user raises the cap. The provider-reported cost replaces the
+   a 5 s 1080p final is about $5.06, a 480p draft about $0.53, so a $10 grant cap allows about one 1080p final
+   per day, while the default $3,000 grant cap allows several hundred. The provider-reported cost replaces the
    estimate when the job finishes. The row keeps the web's stored estimate (`cost.cents`); `cost.bookedCents` is
    what the job counts against the caps now (`controls.counted_cents`), and a running Seedance 2.5 job carries a
    `cost.note` naming the booked amount. `get_account` spending is the sum of `bookedCents` over agent jobs created
@@ -251,8 +251,8 @@ fields). Neither ever carries prompts, names or token values. The service also r
   the local stack (`local/runtime/sitecustomize.py`, `VEEVEE_LOCAL_PROVIDERS=fake`, `MOCK_GENERATION=0`): the real
   adapters and persistence run, so jobs end with each model's native master (Seedance a QuickTime MOV, OmniHuman
   an MP4). Fixed fake credentials go only to the generation worker and the scheduler, none to Django or the MCP
-  service. The account and its token keep the production defaults (the registered $20 agent cap, the token's $10
-  cap, 25 cents auto-approve), so a budget refusal can happen. It writes the token only to the 0600 file and
+  service. The account keeps the production defaults (the registered $3,000 agent cap, 25 cents auto-approve); its
+  token is issued at a $10 cap, so a budget refusal can happen. It writes the token only to the 0600 file and
   prints the MCP URL. `--probe` drives every tool, resource and prompt with the SDK client instead (including
   the native MOV's bytes through the original link, its poster and the export ZIP) and exits non-zero on a
   failure.

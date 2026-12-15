@@ -54,7 +54,7 @@ def ensure_grant(user_id, *, now=None):
             return live
         if live is not None:
             AgentGrant.objects.filter(pk=live.pk).update(revoked_at=now)
-        return AgentGrant.objects.create(user_id=user.id, scopes=list(AGENT_SCOPES), daily_cap_cents=policy.TOKEN_DAILY_CAP_DEFAULT,
+        return AgentGrant.objects.create(user_id=user.id, scopes=list(AGENT_SCOPES), daily_cap_cents=policy.AGENT_GRANT_DAILY_CAP,
                                          auto_approve_cents=policy.AUTO_APPROVE_DEFAULT, auth_version_at_issue=user.auth_version,
                                          created_at=now)
 

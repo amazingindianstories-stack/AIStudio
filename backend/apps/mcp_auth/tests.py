@@ -110,7 +110,7 @@ class PersonalAccessTokenTests(AgentAccessCase):
         self.assertNotIn(raw, json.dumps(listed))
         self.assertEqual([(item['name'], item['hint'], item['scopes']) for item in listed['tokens']],
                          [('Claude Code laptop', 'vv_pat_…' + raw[-4:], ['veevee.read', 'veevee.generate'])])
-        self.assertEqual(listed['access']['userDailyCapCents'], 2000)
+        self.assertEqual(listed['access']['userDailyCapCents'], 300000)
         self.assertTrue(ActivityLog.objects.filter(action='mcp_token_issued', user_id=self.user.id).exists())
         self.assertNotIn(raw, json.dumps(list(ActivityLog.objects.values('detail'))))
 
@@ -118,7 +118,7 @@ class PersonalAccessTokenTests(AgentAccessCase):
         self.enable()
         self.sign_in()
         for overrides, message in [({'name': ' '}, 'name'), ({'scopes': []}, 'permission'), ({'scopes': ['veevee.admin']}, 'permission'),
-                                   ({'expiresInDays': 366}, 'expiry'), ({'dailyCapCents': 2001}, 'daily limit'),
+                                   ({'expiresInDays': 366}, 'expiry'), ({'dailyCapCents': 300001}, 'daily limit'),
                                    ({'dailyCapCents': 0}, 'daily limit'), ({'autoApproveCents': 101}, 'auto-approve'),
                                    ({'autoApproveCents': 2.5}, 'auto-approve')]:
             with self.subTest(overrides=overrides):
@@ -181,7 +181,7 @@ class PrincipalTests(AgentAccessCase):
                          (self.user.id, 'pat', row.id, None))
         self.assertEqual(principal.scopes, frozenset({'veevee.read', 'veevee.generate'}))
         self.assertEqual((principal.caps.token_daily_cap_cents, principal.caps.auto_approve_cents, principal.caps.user_daily_cap_cents,
-                          principal.caps.active_jobs, principal.caps.confirm_at_cents), (1000, 25, 2000, 4, 100))
+                          principal.caps.active_jobs, principal.caps.confirm_at_cents), (1000, 25, 300000, 4, 100))
         self.assertEqual(principal.origin_fields(), {'created_via': 'mcp', 'mcp_token_id': row.id, 'mcp_client_id': None})
         with self.assertRaises(InsufficientScope) as refused:
             principal.require('veevee.organize')
@@ -528,7 +528,7 @@ class AuthorizationFlowTests(AgentAccessCase):
         self.assertEqual([scope['id'] for scope in body['scopes']], ['veevee.read', 'veevee.generate', 'veevee.organize',
                                                                      'veevee.boards.read', 'veevee.boards.write'])
         self.assertEqual((body['defaults'], body['userDailyCapCents'], body['autoApproveMaxCents'], body['confirmAtCents']),
-                         ({'dailyCapCents': 1000, 'autoApproveCents': 25, 'expiresInDays': 90}, 2000, 100, 100))
+                         ({'dailyCapCents': 300000, 'autoApproveCents': 25, 'expiresInDays': 90}, 300000, 100, 100))
         self.client.cookies.clear()
         self.assertEqual(self.client.get('/api/oauth/authorize/request?' + urlencode(self.authorize_params())).status_code, 401)
 
@@ -646,7 +646,7 @@ class AuthorizationFlowTests(AgentAccessCase):
         denied = self.post_json('/api/oauth/authorize/decision', {'request': self.authorize_params(), 'approve': False})
         self.assertEqual(parse_qs(urlsplit(denied.json()['redirectTo']).query)['error'], ['access_denied'])
         over_cap = self.post_json('/api/oauth/authorize/decision', {'request': self.authorize_params(), 'approve': True,
-                                  'scopes': ['veevee.read'], 'dailyCapCents': 2001, 'autoApproveCents': 25})
+                                  'scopes': ['veevee.read'], 'dailyCapCents': 300001, 'autoApproveCents': 25})
         self.assertEqual(over_cap.status_code, 400)
         admin_scope = self.post_json('/api/oauth/authorize/decision', {'request': self.authorize_params(), 'approve': True,
                                      'scopes': ['veevee.admin'], 'dailyCapCents': 100, 'autoApproveCents': 25})
@@ -966,7 +966,7 @@ class MigrationTests(TransactionTestCase):
                               ('generation', '0010_generation_output'), ('generation', '0011_generation_agent_run'),
                               ('generation', '0012_generation_agent_run_index'), ('generation', '0013_generation_layers'), ('generation', '0014_generation_media_missing_at'),
                               ('generation', '0015_generation_price_and_cost_records'), ('generation', '0016_generation_price_credit'),
-                              ('mcp_auth', '0001_initial')])
+                              ('mcp_auth', '0001_initial'), ('mcp_auth', '0002_raise_default_daily_cap')])
             executor.migrate(final)
             row = Generation.objects.get(pk=identifier)
             self.assertEqual((row.created_via, row.mcp_token_id, row.mcp_client_id, row.cost_cents), (None, None, None, 4))

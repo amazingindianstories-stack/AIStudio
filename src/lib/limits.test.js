@@ -79,6 +79,13 @@ test("a feature switch is 0 or 1, defaults on, and a corrupted value falls back 
   assert.equal(isLimitValueAllowed(2, def), false);
 });
 
+test("agent daily cap: defaults to $3,000 and an admin may set up to $10,000", () => {
+  const def = limitDefinition("mcpDailyCapCents");
+  assert.deepEqual([def.defaultValue, def.min, def.max], [300000, 1, 1000000]);
+  assert.equal(isLimitValueAllowed(300000, def), true);
+  assert.equal(isLimitValueAllowed(1000001, def), false);
+});
+
 test("agent limits: registered with the planned defaults and bounds", () => {
   const expected = {
     agentsEnabled: [0, 0, 1], agentActiveRuns: [2, 1, 8], agentMaxStepsPerRun: [40, 1, 200], agentMaxRunCostCents: [1000, 1, 100000],
