@@ -88,6 +88,43 @@ class ProductParityTests(StorageMixin, McpCase):
                     row.status = 'succeeded'
                     row.save(update_fields=['status'])
 
+    def test_mask_edit_of_a_4k_output_reaches_the_provider_within_the_masked_editing_limit(self):
+        # Production 2026-12-15: an agent's NB3 mask edit of a 4K output (3136x1344) failed with HTTP 400
+        # "Mask image (3136x1344) exceeds the maximum 2K size for masked editing".
+        import base64
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from PIL import Image
+        from apps.generation.providers import gemini
+        from apps.generation.services.image_execution import Dependencies, execute_image
+        from apps.generation.test_image_execution import Signal, png
+        size = (3136, 1344)
+        mask = Image.new('RGB', size, (0, 0, 0))
+        mask.paste(Image.new('RGB', (800, 600), (255, 255, 255)), (100, 100))
+        buffer = io.BytesIO()
+        mask.save(buffer, format='PNG')
+        images = {}
+        for name, data in (('base', png_bytes(*size)), ('mask', buffer.getvalue())):
+            images[name] = Generation.objects.create(
+                id=uuid.uuid4(), kind='image', status='succeeded', model='Nano Banana 3', prompt=f'synthetic {name}',
+                url=self.store(f'generations/{name}-4k.png', data, 'image/png'), user_id=self.user.id, created_at=1, updated_at=1)
+        _, row = self.start('generate_image', {'model': 'nano-banana-3', 'prompt': 'Replace the masked area',
+                                               'baseImageId': str(images['base'].id), 'maskImageId': str(images['mask'].id)})
+        self.assertEqual(row.submission_input['generationOptions'], {'background': 'opaque'})
+        deps = Dependencies()
+        deps.assets, deps.pricing = [], []
+        deps.assemble = Mock(return_value={'instruction': 'Replace the masked area', 'groups': []})
+        deps.gemini_generate = Mock(return_value={'mimeType': 'image/png', 'base64': base64.b64encode(png()).decode()})
+        execute_image(SimpleNamespace(**{field.attname: getattr(row, field.attname) for field in row._meta.concrete_fields}),
+                      signal=Signal(), dependencies=deps, env={})
+        payload = deps.gemini_generate.call_args.args[0]
+        sent = {name: Image.open(io.BytesIO(base64.b64decode(payload['maskEdit'][name]['data']))) for name in ('baseImage', 'mask')}
+        self.assertEqual(sent['baseImage'].size, sent['mask'].size)
+        self.assertLessEqual(sent['baseImage'].width * sent['baseImage'].height, gemini.MASK_EDIT_MAX_PIXELS)
+        self.assertEqual(gemini.build_payload(payload)['generationConfig']['imageConfig'],
+                         {'imageOutputOptions': {'mimeType': 'image/png'}})
+
     def test_direct_upscale_rejects_unsupported_targets_without_creating_jobs(self):
         before = Generation.objects.count()
         for params in ({'resolution': '3K'}, {'resolution': '2K', 'scaleFactor': '4x'}):

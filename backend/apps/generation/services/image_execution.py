@@ -321,10 +321,9 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                        'options': options, 'mediaParts': media_parts}
             if mask_edit:
                 from .mask_regions import base_image
-                payload['maskEdit'] = {
-                    'baseImage': deps.storage().read_as_base64(base_image(item, mask_edit['baseImage'])),
-                    'mask': deps.storage().read_as_base64(mask_edit['mask']),
-                }
+                fitted = gemini.fit_mask_edit(deps.storage().read_as_base64(base_image(item, mask_edit['baseImage'])),
+                                              deps.storage().read_as_base64(mask_edit['mask']))
+                payload['maskEdit'] = {'baseImage': fitted[0], 'mask': fitted[1]}
             if task:
                 payload['task'] = task
             if layers_opt:

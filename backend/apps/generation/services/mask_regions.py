@@ -11,7 +11,8 @@ from apps.generation.realtime import publish_best_effort
 
 MAX_REGIONS = 4
 MAX_MASK_BYTES = 8 * 1024 * 1024
-MAX_BASE_BYTES = 20 * 1024 * 1024
+# A 4K Nano Banana 3 PNG is about 16 MP; larger bases are scaled down before they are sent.
+MAX_BASE_BYTES = 64 * 1024 * 1024
 
 
 def validate_regions(mask):
@@ -42,8 +43,10 @@ def validate_images(mask_edit, storage):
 
     def read(ref, maximum):
         image = Image.open(io.BytesIO(storage.read_reference_bytes(ref, max_bytes=maximum)['bytes']))
-        if not 262144 <= image.width * image.height <= 4194304 or not 1/8 <= image.width / image.height <= 8:
-            raise ValueError('Tagged mask edits require a base and masks from 0.26 to 4.2 MP, with aspect ratio 1:8 to 8:1.')
+        # Larger pairs are scaled down to the provider's masked-editing limit when each step is sent
+        # (providers.gemini.fit_mask_edit), so only the lower bound and the aspect ratio are refused here.
+        if image.width * image.height < 262144 or not 1/8 <= image.width / image.height <= 8:
+            raise ValueError('Tagged mask edits require a base and masks of at least 0.26 MP, with aspect ratio 1:8 to 8:1.')
         image.load()
         return image
 
