@@ -17,7 +17,7 @@ CAPABILITY_MAP = {
     'firstLastFrame': ('firstLastFrame',), 'firstFrameContinuation': ('firstLastFrame',),
     'generationControls': ('imageGenerationOptions',), 'multimodalImageInputs': ('documentReferences',),
     'layerDecomposition': ('layers', 'layerDecomposition'), 'maskEditing': ('maskEditing',),
-    'svgLayering': ('svgLayering',), 'upscaleResolutions': ('upscale',),
+    'svgLayering': ('svgLayering',), 'upscaleResolutions': ('upscale',), 'imageThread': ('imageThread',),
     'maxReferenceAudios': ('maxReferenceAudios',), 'maxReferenceImages': ('maxReferenceImages',),
     'maxReferenceVideos': ('maxReferenceVideos',), 'videoReference': ('maxReferenceVideos',),
     'referenceAudioSeconds': ('referenceAudioSeconds',), 'referenceVideoSeconds': ('referenceVideoSeconds',),
@@ -36,6 +36,15 @@ class CatalogueParityTests(SimpleTestCase):
                          'A registry capability has no MCP mapping: expose it in catalog.inputs and add it to CAPABILITY_MAP.')
         self.assertEqual(sorted(set(CAPABILITY_MAP) - keys), [], 'CAPABILITY_MAP names a capability the registry no longer has.')
 
+    def test_every_offered_registry_model_has_a_tool(self):
+        from apps.mcp.registry import REGISTRY
+        from apps.workers.depth_submission import MODEL as DEPTH_MODEL
+
+        for model in MODEL_REGISTRY:
+            if model['offered']:
+                tool = 'generate_depth' if model['name'] == DEPTH_MODEL else catalog.TOOLS.get(model['kind'])
+                self.assertIn(tool, REGISTRY, model['id'])
+
     def test_each_mapped_capability_is_advertised_by_the_models_that_have_it(self):
         for model in MODEL_REGISTRY:
             if not model.get('offered', True):
@@ -50,15 +59,18 @@ class CatalogueParityTests(SimpleTestCase):
                     self.assertTrue(any(name in advertised for name in target), f'{model["id"]}: {key} is not in list_models inputs')
 
     def test_every_generation_control_is_passed_through_to_the_agent(self):
+        from apps.mcp.tools.generate import generation_options_schema
+
         for model in MODEL_REGISTRY:
             controls = model.get('capabilities', {}).get('generationControls')
             if controls and model.get('offered', True):
                 self.assertEqual(catalog.inputs(model)[FIELD], controls)
+                self.assertEqual(set(generation_options_schema([model])['properties']), set(controls))
 
     def test_png_is_advertised_as_the_default_for_models_with_a_format_control(self):
         for model in (m for m in MODEL_REGISTRY if m['kind'] in ('image', 'video', 'upscale')):
             output = catalog.output_of(model)
             has_format = 'format' in (model.get('capabilities', {}).get('generationControls') or {})
-            self.assertEqual(output.get('defaultMimeType'), 'image/png' if has_format else None, model['id'])
             if has_format:
+                self.assertEqual(output.get('defaultMimeType'), 'image/png', model['id'])
                 self.assertIn('image/png', output['mimeTypes'])

@@ -5,6 +5,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from apps.common.leases import now_ms
+from apps.generation.availability import available
 from apps.generation.models import Generation
 from apps.library.services.naming import same_execution_identity
 from . import paid_guard
@@ -55,6 +56,10 @@ def _persist_audio_intent(fields):
     return Generation.objects.create(**fields)
 
 
+def transcription_available(blocked=None):
+    return available({'id': 'audio-transcription', 'provider': 'gemini', 'offered': True}, blocked)
+
+
 def submit_transcription(actor, *, ref, name='audio', project_id=None, idempotency_key=None, origin=None, admit=None):
     """Queue a transcription of the audio at ``ref`` for ``actor`` and return the new ``Generation`` row.
 
@@ -68,6 +73,9 @@ def submit_transcription(actor, *, ref, name='audio', project_id=None, idempoten
     from apps.media.audio_inputs import capture_audio_input
     from apps.media.storage import get_storage
     from . import submission
+    submission.refuse_hidden_project(actor, {'projectId': project_id})
+    if not transcription_available():
+        raise submission.Refused(400, {'error': 'Gemini audio transcription is switched off.'}, code='MODEL_UNAVAILABLE')
     model = getattr(settings, 'AUDIO_TRANSCRIPTION_MODEL', 'gemini-2.5-flash')
     identifier, now = uuid.uuid4(), now_ms()
     key = submission.receipt_key(idempotency_key, actor.id)

@@ -4,20 +4,25 @@ Neither tool spends: a transcription is booked at 0 cents as on the web, a depth
 running-job cap, rate limits and idempotency through the shared services the web uses. No provider is ever called: the
 tools only queue rows for the audio and depth workers.
 """
+import json
 import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.utils import timezone
 
-from apps.admin_dashboard.models import UserLimit
+from apps.admin_dashboard.models import AppSetting, UserLimit
+from apps.admin_dashboard.workspace import AI_BLOCKED_KEY
+from apps.authentication.session import sign_session
 from apps.generation.models import Generation
 from apps.generation.services.audio_submission import AUDIO_READY
 from apps.mcp import results
 from apps.mcp.tools.uploads import USABLE
+from apps.mcp.tools.models import CATALOGUE_SCHEMA
 from apps.mcp_auth import policy
 from apps.media.models import UploadSession
 from apps.workers import depth_submission
-from .support import ERAS, McpCase
+from .support import ERAS, SITE, McpCase
 from .test_results import StorageMixin, mov_bytes
 
 
@@ -60,6 +65,24 @@ class MediaJobTests(StorageMixin, McpCase):
             self.assertEqual(found['generate_depth'].input_schema['properties']['encoder']['enum'], ['vits', 'vitb', 'vitl'])
             self.assertEqual(found['transcribe_audio'].input_schema['required'], ['audioId'])
 
+    def test_catalogue_lists_available_upload_jobs_and_honours_admin_blocks(self):
+        sound = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'take.wav')
+        clip = self.upload('video-reference', mov_bytes(), 'video/quicktime', 'clip.mov')
+        for era in ERAS:
+            result = self.call(self.raw, 'list_models', mode=era)
+            self.assert_structured(result, CATALOGUE_SCHEMA)
+            jobs = {item['id']: item for item in result.structured_content['mediaJobs']}
+            self.assertEqual(jobs['audio-transcription']['output'], {'field': 'details.transcript'})
+            depth = jobs['depth-anything-local']
+            self.assertEqual(depth['inputs']['properties']['encoder']['enum'], list(depth_submission.ENCODERS))
+            self.assertEqual(depth['output'], {'mimeTypes': ['video/mp4']})
+        AppSetting.objects.create(key=AI_BLOCKED_KEY, value=json.dumps({'providers': ['gemini'], 'models': ['depth-anything-local']}),
+                                  updated_at=1)
+        self.assertEqual(self.call(self.raw, 'list_models').structured_content['mediaJobs'], [])
+        self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(clip.id)}), 'MODEL_UNAVAILABLE')
+        self.assert_tool_error(self.run_tool('transcribe_audio', {'audioId': str(sound.id)}), 'MODEL_UNAVAILABLE')
+        self.assertFalse(Generation.objects.exists())
+
     def test_transcription_queues_a_free_agent_audio_row(self):
         sound = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'take.wav')
         for era in ERAS:
@@ -78,6 +101,22 @@ class MediaJobTests(StorageMixin, McpCase):
         self.assert_tool_error(self.run_tool('transcribe_audio', {'audioId': str(sound.id), 'name': 'other', 'idempotencyKey': 'tr-replay-key'}),
                                'IDEMPOTENCY_CONFLICT')
 
+    def test_transcript_result_and_booked_price_match_web(self):
+        sound = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'take.wav')
+        transcript = '[00:00] Synthetic transcript'
+        self.client.cookies['veevee_session'] = sign_session(self.user)
+        with patch('apps.media.audio.wait_for_audio') as wait:
+            wait.return_value = Generation(prompt=transcript, updated_at=1)
+            web = self.client.post('/api/audio/transcribe', {'audioRef': '/api/media/' + sound.key, 'name': 'take.wav'},
+                                   content_type='application/json', HTTP_ORIGIN=SITE)
+        self.assertEqual(web.status_code, 200, web.content)
+        row = self.submitted(self.run_tool('transcribe_audio', {'audioId': str(sound.id), 'name': 'take.wav'}))
+        self.assertEqual(row.cost_cents, web.json()['costCents'])
+        Generation.objects.filter(pk=row.id).update(status='succeeded', prompt=transcript)
+        done = self.call(self.raw, 'get_generation', {'id': str(row.id)})
+        self.assert_structured(done, results.RESULT_SCHEMA)
+        self.assertEqual(done.structured_content['generation']['details']['transcript'], web.json()['transcript'])
+
     def test_transcription_input_checks(self):
         picture = self.upload('image-reference', b'x', 'image/png', 'a.png')
         unfinished = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'later.wav', state='uploading')
@@ -89,8 +128,10 @@ class MediaJobTests(StorageMixin, McpCase):
     def test_depth_queues_a_free_agent_job_and_replays(self):
         clip = self.upload('video-reference', mov_bytes(), 'video/quicktime', 'clip.mov')
         for era in ERAS:
-            row = self.submitted(self.run_tool('generate_depth', {'videoId': str(clip.id), 'encoder': 'vits', 'trackCharacters': True,
-                                                                  'idempotencyKey': f'dp-{era}-key-1'}, era))
+            result = self.run_tool('generate_depth', {'videoId': str(clip.id), 'encoder': 'vits', 'trackCharacters': True,
+                                                      'idempotencyKey': f'dp-{era}-key-1'}, era)
+            row = self.submitted(result)
+            self.assertTrue(result.structured_content['generation']['params']['trackCharacters'])
             self.assertEqual((row.kind, row.status, row.cost_cents, row.resolution, row.track_characters),
                              ('depth', 'queued', 0, 'vits', True))
             self.assertEqual((row.created_via, row.reference_videos, row.model), ('mcp', [clip.key], 'Depth Anything (Local)'))
@@ -107,7 +148,7 @@ class MediaJobTests(StorageMixin, McpCase):
         self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': 'cap-key-2'}), 'CONCURRENCY_LIMIT')
         self.assertEqual(Generation.objects.count(), 2)
         Generation.objects.update(status='succeeded')
-        UserLimit.objects.filter(user_id=self.user.id).delete()
+        UserLimit.objects.filter(user_id=self.user.id, key=policy.ACTIVE_JOBS_LIMIT).update(value=str(depth_submission.DEPTH_QUEUE_LIMIT + 1))
         for index in range(depth_submission.DEPTH_QUEUE_LIMIT):
             self.submitted(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': f'queue-key-{index}'}))
         self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': 'queue-key-x'}), 'CONCURRENCY_LIMIT')

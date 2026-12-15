@@ -7,6 +7,8 @@ import math
 from apps.generation.model_registry import capability
 
 REFERENCE_FILE_TYPES = ('application/pdf', 'text/plain', 'video/mp4', 'video/quicktime', 'video/webm', 'video/x-m4v')
+MAX_REFERENCE_FILES = 20
+MAX_REFERENCE_VIDEOS = 10
 # Inline base64 in one request body, held by a 2 GB generation worker next to an 8K response.
 REFERENCE_FILE_BYTES = 100 * 1024 * 1024
 SEARCH_ENTRY_POINT_CHARS = 200000
@@ -145,8 +147,8 @@ def reference_files_for(model, body, actor_id):
         return []
     if not capability(model, 'multimodalImageInputs', False):
         raise ValueError('This model does not support video or document image references.')
-    if not isinstance(refs, list) or len(refs) > 20:
-        raise ValueError('Attach at most 20 video and document references.')
+    if not isinstance(refs, list) or len(refs) > MAX_REFERENCE_FILES:
+        raise ValueError(f'Attach at most {MAX_REFERENCE_FILES} video and document references.')
     from apps.media.models import UploadSession
     from apps.media.keys import media_key_from_ref
     from apps.media.uploads import resolve_ready_upload
@@ -163,8 +165,9 @@ def reference_files_for(model, body, actor_id):
         videos += int(mime.startswith('video/'))
         total += row.byte_size
         result.append('/api/media/' + row.key)
-    if videos > 10 or total > REFERENCE_FILE_BYTES:
-        raise ValueError('Use at most 10 videos and 100 MiB of video/document references per image request.')
+    if videos > MAX_REFERENCE_VIDEOS or total > REFERENCE_FILE_BYTES:
+        raise ValueError(f'Use at most {MAX_REFERENCE_VIDEOS} videos and {REFERENCE_FILE_BYTES // (1024 * 1024)} MiB '
+                         'of video/document references per image request.')
     return result
 
 

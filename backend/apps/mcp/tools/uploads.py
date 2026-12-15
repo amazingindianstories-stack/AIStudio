@@ -46,10 +46,12 @@ IMPORT_SECONDS = 45                             # the whole fetch; the call stil
 IMPORT_REDIRECTS = 3
 IMPORTS = 2                                     # URL imports running at once in this process
 ALIASES = {'image/jpg': 'image/jpeg', 'image/pjpeg': 'image/jpeg', 'image/x-png': 'image/png'}
-USABLE = {'image': ['generate_image.referenceIds', 'generate_video.referenceImageIds', 'generate_video.firstFrameId',
-                    'generate_video.lastFrameId'],
+USABLE = {'image': ['generate_image.referenceIds', 'generate_image.baseImageId', 'generate_image.maskImageId',
+                    'generate_video.referenceImageIds', 'generate_video.firstFrameId', 'generate_video.lastFrameId',
+                    'upscale_media.sourceId'],
           'audio': ['generate_video.referenceAudioIds', 'transcribe_audio.audioId'],
-          'video': ['generate_video.referenceVideoIds', 'generate_image.videoReferenceIds', 'generate_depth.videoId'],
+          'video': ['generate_video.referenceVideoIds', 'generate_image.videoReferenceIds', 'generate_depth.videoId',
+                    'upscale_media.sourceId'],
           'document': ['generate_image.documentReferenceIds']}
 DATA_URL = re.compile(r'^data:([^;,]+)?(?:;[^,]*)?;base64,', re.I)
 

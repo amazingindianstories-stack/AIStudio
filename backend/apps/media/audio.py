@@ -14,6 +14,7 @@ from .views import _body
 from .audio_inputs import InvalidAudioType
 from .audio_wait import wait_for_audio, AudioResultPending, AudioFailed
 from apps.generation.services import audio_submission
+from apps.generation.services.submission import Refused
 
 TRANSCRIPTION_PROMPT = 'Transcribe this audio for use as a video-generation prompt. Return only a clean, timestamped transcript in this exact format, one line per segment: [MM:SS.mmm - MM:SS.mmm] Speaker or sound: words or description. Include meaningful music, ambience, sound effects, pauses, and speaker changes. Do not add a title, markdown fence, commentary, or invented content.'
 
@@ -125,6 +126,8 @@ def transcribe(request):
             'originalName':name,'transcript':transcript,'sourceAudio':ref},'userId':str(user.id),
             'costCents':0,'costBasis':'estimated','createdAt':now,'updatedAt':saved.updated_at}
         return JsonResponse({**item,'transcript':transcript})
+    except Refused as error:
+        return JsonResponse(error.body, status=error.status, headers=error.headers)
     except MediaTooLargeError:
         return JsonResponse({'error':'Audio files must be 15 MB or smaller.'},status=413)
     except InvalidAudioType:

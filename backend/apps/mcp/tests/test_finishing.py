@@ -73,7 +73,7 @@ class UpscaleToolTests(StorageMixin, McpCase):
                              ['nano-banana-3', 'magnific-creative', 'magnific-precision-v2', 'magnific-precision-v1', 'magnific-video-creative',
                               'magnific-video-creative-turbo', 'magnific-video-precision', 'magnific-video-topaz'])
             self.assertEqual(found['estimate_cost'].input_schema['properties']['tool']['enum'],
-                             ['generate_image', 'generate_video', 'upscale_media', 'finalize_draft'])
+                             ['generate_image', 'generate_video', 'upscale_media', 'finalize_draft', 'refine_image'])
         models = {model['id']: model for model in self.call(self.raw, 'list_models').structured_content['models']}
         self.assertEqual(models['magnific-creative']['inputs']['defaults'], CREATIVE_DEFAULTS)
         self.assertEqual(models['magnific-video-creative']['inputs']['defaults'], VIDEO_DEFAULTS)

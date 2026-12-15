@@ -146,10 +146,11 @@ class FourKApiTests(TransactionTestCase):
         model = next(model for model in catalog.offered() if model['id'] == 'seedance-25')
         self.assertEqual(catalog.inputs(model)['resolution'], {'enum': ['480p', '720p', '1080p', '4k'], 'default': '1080p'})
 
-    def test_adaptive_is_not_offered_outside_4k(self):
+    def test_adaptive_is_offered_for_seedance_25_edit_extend_and_4k_frames(self):
         model = next(model for model in catalog.offered() if model['id'] == 'seedance-25')
         ratios = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']
         self.assertEqual(catalog.inputs(model)['aspectRatio']['enum'], ratios)
         self.assertEqual(catalog.inputs(model)['constraints']['adaptiveRatioRequiredAt4kFor'], ['edit', 'extend', 'firstFrame', 'firstLastFrame'])
-        self.assertNotIn('adaptive', video_schema()['properties']['aspectRatio']['enum'])
+        self.assertEqual(catalog.inputs(model)['constraints']['adaptiveRatioRequiredForModes'], ['edit', 'extend'])
+        self.assertIn('adaptive', video_schema()['properties']['aspectRatio']['enum'])
 

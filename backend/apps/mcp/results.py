@@ -26,7 +26,7 @@ REFERENCE_ROLES = (('referenceImages', 'image'), ('referenceVideos', 'video'), (
 PARAMS = (('aspectRatio', 'aspectRatio'), ('resolution', 'resolution'), ('duration', 'durationSeconds'), ('seed', 'seed'),
           ('generateAudio', 'generateAudio'), ('draftMode', 'draft'), ('bitrateMode', 'bitrateMode'), ('videoTaskMode', 'mode'),
           ('upscaleParams', 'upscale'), ('imageQuality', 'imageQuality'), ('imageBackground', 'imageBackground'),
-          ('imageLayers', 'layers'), ('imageGenerationOptions', 'imageGenerationOptions'))
+          ('imageLayers', 'layers'), ('imageGenerationOptions', 'imageGenerationOptions'), ('trackCharacters', 'trackCharacters'))
 QUEUE_REASONS = (('heldForProvider', 'lane_full'), ('heldForConcurrency', 'user_limit'), ('heldForBudget', 'budget'),
                  ('heldForAuthentication', 'needs_review'))
 FULL_VARIANTS = ('original', 'preview', 'thumbnail', 'poster')
@@ -85,6 +85,7 @@ GENERATION_SCHEMA = obj({
     'related': obj({'draftId': nullable(STRING), 'finalIds': {'type': 'array', 'items': STRING},
                     'upscaleSourceId': nullable(STRING)}),
     'resourceUri': STRING, 'createdVia': {'enum': ['web', 'mcp', 'agent']},
+    'imageThread': obj({'id': UUID, 'parentId': nullable(UUID), 'expiresAt': nullable(STRING), 'contextReset': BOOLEAN}),
     'details': obj({
         'text': {**STRING, 'description': 'Text the model wrote with the image (responseMode textAndImage or search).'},
         'thoughtSummaries': {'type': 'array', 'items': STRING},
@@ -193,7 +194,7 @@ def output_of(item, resolved, *, variants):
     filename = item.get('filename') or f"{item['id']}.bin"
     urls = resolved['urls'] if resolved else {}
     return {'role': 'primary', 'filename': filename, 'mimeType': links.mime_type(item, filename),
-            'durationSeconds': item.get('duration') if item['kind'] in ('video', 'audio') else None,
+            'durationSeconds': item.get('duration') if item['kind'] in ('video', 'audio', 'depth') else None,
             'width': resolved and resolved['width'], 'height': resolved and resolved['height'],
             'bytes': resolved and resolved['bytes'],
             'urls': {variant: urls.get(variant) for variant in variants},
@@ -315,6 +316,12 @@ def generation_of(item, found, resolved, *, detail, until=None):
         'createdVia': found['via'].get(item['id']) if found['via'].get(item['id']) in AGENT_ORIGINS else 'web',
     }
     if detail == 'full':
+        if item.get('imageThreadId'):
+            result['imageThread'] = {
+                'id': item['imageThreadId'], 'parentId': item.get('imageParentId'),
+                'expiresAt': iso(item.get('interactionExpiresAt')),
+                'contextReset': bool(item.get('imageThreadContextReset')),
+            }
         result['references'] = references
         details = details_of(item)
         if details:

@@ -6,6 +6,7 @@ from django.test import SimpleTestCase, override_settings
 
 from apps.generation.models import Generation
 from apps.generation.model_registry import model_definition
+from apps.generation.services import submission
 from apps.mcp import catalog, results
 from apps.mcp.registry import REGISTRY
 from apps.mcp_auth.principal import authenticate_bearer
@@ -142,8 +143,35 @@ class ProductParityTests(StorageMixin, McpCase):
         self.assertEqual(banana['layerDecomposition'], model_definition('nano-banana-3')['capabilities']['layerDecomposition'])
         self.assertEqual(banana['upscale']['params']['resolution']['enum'], ['2K', '4K', '8K'])
         self.assertEqual(banana['layers']['maxImages']['default'], 4)
+        self.assertNotIn('textRecognition', banana['layers'])
+        self.assertIn('textRecognition', models['seedream-5-5']['inputs']['layers'])
         self.assertEqual(models['gpt-image-2-5-sunburst']['inputs']['imageSizes'], model_definition('gpt-image-2-5-sunburst')['capabilities']['imageSizes'])
         self.assertEqual(models['seedream-5-5']['inputs']['imageBackground']['enum'], ['opaque', 'transparent'])
+        self.assertEqual(models['nano-banana-pro']['inputs']['maxReferenceImages'], 14)
+        self.assertEqual(banana['imageBackground']['default'], 'auto')
+        self.assertEqual(banana['multimodalReferences']['maxFiles'], 20)
+        self.assertEqual(models['seedance-25']['output']['mimeTypes'], ['video/quicktime'])
+
+    def test_seedance_4k_frame_adaptive_ratio_and_quote_match_web(self):
+        arguments = {'model': 'seedance-25', 'prompt': 'A camera pans left', 'resolution': '4k',
+                     'firstFrameId': str(self.source.id), 'wait': False}
+        web = submission.quote_generation(self.user, 'video', {
+            'model': 'Seedance 2.5', 'prompt': arguments['prompt'], 'resolution': '4k', 'firstFrame': self.source.url,
+            'aspectRatio': 'adaptive', 'duration': 5, 'bitrateMode': 'high', 'generateAudio': True,
+        })
+        explicit = self.call(self.raw, 'estimate_cost', {'tool': 'generate_video',
+                             'arguments': {**arguments, 'aspectRatio': 'adaptive'}})
+        self.assertFalse(explicit.is_error, explicit.content)
+        self.assertEqual(explicit.structured_content['costCents'], web['priceCents'])
+        invalid = self.call(self.raw, 'estimate_cost', {'tool': 'generate_video',
+                            'arguments': {**arguments, 'resolution': '1080p', 'aspectRatio': 'adaptive'}})
+        self.assert_tool_error(invalid, 'INVALID_INPUT')
+        result = self.call(self.raw, 'generate_video', {**arguments, 'quoteToken': explicit.structured_content['token'],
+                                                       'confirmedByUser': True})
+        self.assert_structured(result, results.RESULT_SCHEMA)
+        row = Generation.objects.get(pk=result.structured_content['generation']['id'])
+        self.assertEqual((row.aspect_ratio, row.resolution, row.bitrate_mode, row.price_cents),
+                         ('adaptive', '4k', 'high', web['priceCents']))
 
     def test_layer_and_svg_downloads_preserve_bytes_and_composition_metadata(self):
         layer = png_bytes(12, 16)

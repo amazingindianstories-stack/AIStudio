@@ -7,10 +7,12 @@ rate limits count the job exactly as they count a paid one. The web passes neith
 """
 import uuid
 
-from django.db import transaction
+from django.db import connection, transaction
 
 from apps.common.leases import now_ms
 from apps.common.responses import log_activity
+from apps.generation.availability import available
+from apps.generation.model_registry import model_definition
 from apps.generation.models import Generation
 from apps.generation.services import submission
 from apps.generation.services.submission import Refused, refuse_hidden_project
@@ -47,6 +49,8 @@ def submit_depth(actor, *, key, encoder=None, name='', track_characters=False, p
     """
     values = {name: value for name, value in (('projectId', project_id), ('folderId', folder_id)) if value}
     refuse_hidden_project(actor, values)
+    if not available(model_definition(MODEL)):
+        raise Refused(400, {'error': 'Depth Anything is switched off.'}, code='MODEL_UNAVAILABLE')
     if not finished_upload(actor, key):
         raise Refused(400, {'error': 'The input video must be a finished upload.'})
     encoder = encoder if encoder in ENCODERS else 'vitb'
@@ -57,6 +61,8 @@ def submit_depth(actor, *, key, encoder=None, name='', track_characters=False, p
 
     def create():
         # Checked in the row's transaction so a replay of an accepted job is never refused as "full".
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', [f'depth-queue:{actor.id}'])
         if queue_full(actor.id):
             raise Refused(429, {'error': 'Too many depth jobs are queued. Wait for one to finish.', 'code': 'DEPTH_QUEUE_FULL'})
         submission.admitted(admit, {'id': str(identifier), 'kind': 'depth', 'model': MODEL, 'costCents': 0})

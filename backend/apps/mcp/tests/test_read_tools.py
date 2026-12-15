@@ -109,6 +109,7 @@ class ListModelsTests(Library):
                 self.assertEqual(set(models['magnific-video-topaz']['inputs']['params']),
                                  {'resolution', 'enhancementModel', 'targetFps', 'frameInterpolation', 'noise'})
                 self.assertEqual(models['magnific-precision-v1']['inputs']['media'], 'image')
+                self.assertEqual(models['magnific-precision-v1']['inputs']['fixedScaleFactor'], '2x')
 
     def test_prices_are_read_live_and_priced_like_the_web(self):
         models = self.models()
@@ -381,9 +382,11 @@ class ResourceTests(Library):
 
     def test_unknown_or_invisible_resources_and_scopes(self):
         running = self.row(status='running', completed_at=None)
+        hidden = self.row(project=Project.objects.create(name='Private', access='admin', created_at=1, updated_at=1))
         for uri in (f'veevee://generation/{uuid.uuid4()}', f'veevee://generation/{running.id}/original',
                     f'veevee://generation/{running.id}/thumbnail', f'veevee://folder/{uuid.uuid4()}', 'veevee://nothing',
-                    f'veevee://export/{uuid.uuid4()}'):
+                    f'veevee://export/{uuid.uuid4()}', f'veevee://generation/{hidden.id}',
+                    f'veevee://generation/{hidden.id}/original', f'veevee://generation/{hidden.id}/thumbnail'):
             with self.subTest(uri=uri), self.assertRaises(Exception) as caught:
                 self.read(uri)
             self.assertIn('No resource', str(leaf(caught.exception)))

@@ -9,6 +9,7 @@ from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.generation.providers import nb3_interactions
 from apps.generation.serialization import generation_item
+from apps.projects import visibility
 from . import mask_regions, submission
 
 SESSION_EXPIRED = 'This image session has expired or was deleted. Generate a new image to continue.'
@@ -78,7 +79,7 @@ def rows_for(turn):
 
 def read_thread(actor, identifier):
     turn = get_turn(actor, identifier)
-    rows = list(rows_for(turn).order_by('created_at', 'id'))
+    rows = list(visibility.visible(actor, rows_for(turn)).order_by('created_at', 'id'))
     parent = next((row for row in reversed(rows) if row.status == 'succeeded'), None)
     chains = mask_regions.siblings(rows)
     return {'items': [generation_item(row, chains=chains) for row in rows], 'parentId': str(parent.id) if parent else None,
@@ -100,26 +101,43 @@ def lock_thread(identifier):
         cursor.execute('SELECT pg_advisory_xact_lock(%s)', [number])
 
 
-def followup(actor, identifier, prompt, *, quote=False, idempotency_key=None):
+def require_refinable(actor, parent):
+    if not eligible(parent):
+        raise submission.Refused(409, {'error': 'This image session has expired or is not ready. Generate a new image to continue.'})
+    if str(parent.user_id) != str(actor.id):
+        raise submission.Refused(403, {'error': 'Only the image owner can continue its session.'})
+
+
+def price_followup(actor, parent, prompt):
+    """Price an owned turn. Active-turn admission happens separately, so a retry can replay an existing job."""
+    require_refinable(actor, parent)
+    return submission.quote_generation(actor, 'image', followup_body(parent, prompt))
+
+
+def followup(actor, identifier, prompt, *, quote=False, idempotency_key=None, origin=None, admit=None):
     with transaction.atomic():
         parent = get_turn(actor, identifier)
         # Lock all submissions/deletions on a thread's root. One in-flight turn per thread avoids ambiguous context.
         lock_thread(parent.image_thread_id)
-        parent = Generation.objects.select_for_update().get(pk=parent.id)
-        if not eligible(parent):
-            raise submission.Refused(409, {'error': 'This image session has expired or is not ready. Generate a new image to continue.'})
-        if str(parent.user_id) != str(actor.id):
-            raise submission.Refused(403, {'error': 'Only the image owner can continue its session.'})
-        def admit(values):
+        parent = Generation.objects.select_for_update().filter(pk=parent.id).first()
+        if parent is None:
+            raise submission.Refused(404, {'error': 'Image thread not found.'})
+        def require_idle():
             if rows_for(parent).filter(status__in=('queued', 'running')).exists():
                 raise submission.Refused(409, {'error': 'Wait for the current turn to finish or cancel it.'})
-        body = followup_body(parent, prompt)
         if quote:
-            admit(None)
-            return submission.quote_generation(actor, 'image', body)
+            require_idle()
+            return price_followup(actor, parent, prompt)
+        require_refinable(actor, parent)
+
+        def admit_turn(values):
+            if admit is not None:
+                admit(values)
+            require_idle()
+
         try:
-            return submission.submit_generation(actor, 'image', body, idempotency_key=idempotency_key,
-                                                thread_parent=parent, admit=admit)
+            return submission.submit_generation(actor, 'image', followup_body(parent, prompt), idempotency_key=idempotency_key,
+                                                origin=origin, thread_parent=parent, admit=admit_turn)
         except submission.AdmissionRefused as error:
             raise error.error from None
 

@@ -123,7 +123,7 @@ def image_input(body, user_id):
         try:
             options = options_for(model, body)
             item['submissionInput'] = {'generationOptions': options}
-            if not any(body.get(key) for key in ('imageMask', 'imageTask', 'imageLayers')):
+            if capability(model, 'imageThread', False) and not any(body.get(key) for key in ('imageMask', 'imageTask', 'imageLayers')):
                 # A face judge needs references and a best-of batch, which runs on generateContent only.
                 face_judged = not advanced_request(options, resolution) and bool(body.get('referenceImages') or asset_slugs(item['prompt']))
                 item['submissionInput']['interactionSession'] = not face_judged

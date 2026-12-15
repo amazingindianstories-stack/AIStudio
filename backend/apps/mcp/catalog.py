@@ -7,18 +7,22 @@ the web uses (Seedance 2.5 at least its token estimate, as agents are quoted); `
 import threading
 import time
 
+from django.conf import settings
 from django.db import connection
 
 from apps.common.leases import now_ms
 from apps.admin_dashboard.workspace import ai_blocked
 from apps.generation.availability import available
 from apps.generation.model_registry import MODEL_REGISTRY, model_definition
+from apps.generation.providers import gemini_options
 from apps.generation.providers.magnific import (ENGINES, PRESETS, TOPAZ_INTERPOLATIONS, TOPAZ_MODELS, VIDEO_FLAVORS,
                                                 VIDEO_OUTPUT_FORMATS, VIDEO_PARAMS, VIDEO_RESOLUTIONS)
+from apps.generation.services.audio_submission import transcription_available
 from apps.generation.services.cancellation import ADAPTERS
 from apps.generation.services.pricing import compute_cost, read_pricing
 from apps.generation import provider_cost
 from apps.generation.cost_basis import user_price
+from apps.workers import depth_submission
 from .shapes import dollars
 
 TOOLS = {'image': 'generate_image', 'video': 'generate_video', 'upscale': 'upscale_media'}
@@ -77,17 +81,20 @@ def upscale_parameters(model):
     fields = dict(UPSCALE_PARAMS.get(model['name'], {}))
     if 'scaleFactor' in fields:
         fields['scaleFactor'] = {'enum': capabilities['scaleFactors']}
+    if 'resolution' in fields:
+        fields['resolution'] = {'enum': capabilities['resolutions']}
     return fields
 
 _typical_lock = threading.Lock()
 _typical = {'values': {}, 'expires': 0.0}
 
 
-def offered(blocks=True):
+def offered(blocks=True, *, blocked=None):
     """Registry entries the agent tools can run now: available image, video and upscale models. Admin blocks are read
     from the database; tool input schemas are built on the event loop, where that read is not allowed, so they pass
     ``blocks=False`` and a blocked model is refused when the tool runs."""
-    blocked = ai_blocked() if blocks else {'models': [], 'providers': []}
+    if blocked is None:
+        blocked = ai_blocked() if blocks else {'models': [], 'providers': []}
     return [model for model in MODEL_REGISTRY if model['kind'] in TOOLS and available(model, blocked)]
 
 
@@ -114,7 +121,7 @@ def defaults(model):
         if capabilities.get('qualities'):
             found['imageQuality'] = pick(capabilities['qualities'], 'high')
         if capabilities.get('backgrounds'):
-            found['imageBackground'] = pick(capabilities['backgrounds'], 'opaque')
+            found['imageBackground'] = pick(capabilities['backgrounds'], 'auto' if capabilities.get('generationControls') else 'opaque')
         return found
     found = {'aspectRatio': pick(ratios, '16:9'),
              # Final quality by default (the web's Final/High); an explicit choice always wins.
@@ -134,19 +141,27 @@ def defaults(model):
 def inputs(model):
     capabilities = model.get('capabilities', {})
     if model['kind'] == 'upscale':
-        return {'media': capabilities.get('upscaleMedia', 'image'), 'params': upscale_parameters(model),
-                'defaults': upscale_defaults(model)}
+        params = upscale_parameters(model)
+        found = {'media': capabilities.get('upscaleMedia', 'image'), 'params': params, 'defaults': upscale_defaults(model)}
+        if capabilities.get('scaleFactors') and 'scaleFactor' not in params:
+            found['fixedScaleFactor'] = capabilities['scaleFactors'][0]
+        return found
     chosen = defaults(model)
     found = {'aspectRatio': {'enum': capabilities.get('aspectRatios') or [], 'default': chosen['aspectRatio']},
              'resolution': {'enum': capabilities.get('resolutions') or [], 'default': chosen['resolution']},
              'seed': bool(capabilities.get('seed')), 'maxReferenceImages': capabilities.get('maxReferenceImages', 0)}
     if capabilities.get('generationControls'):
         found['imageGenerationOptions'] = capabilities['generationControls']
-        found['imageBackground'] = {'enum': capabilities.get('backgrounds', [])}
     if capabilities.get('multimodalImageInputs'):
-        found['maxReferenceVideos'] = 10
-        found['documentReferences'] = ['application/pdf', 'text/plain']
+        found['maxReferenceVideos'] = gemini_options.MAX_REFERENCE_VIDEOS
+        found['documentReferences'] = [mime for mime in gemini_options.REFERENCE_FILE_TYPES if not mime.startswith('video/')]
+        found['multimodalReferences'] = {
+            'maxFiles': gemini_options.MAX_REFERENCE_FILES, 'maxBytes': gemini_options.REFERENCE_FILE_BYTES,
+            'videoMimeTypes': [mime for mime in gemini_options.REFERENCE_FILE_TYPES if mime.startswith('video/')],
+        }
     if model['kind'] == 'image':
+        if capabilities.get('imageThread'):
+            found['imageThread'] = {'followUpTool': 'refine_image', 'readTool': 'get_image_thread', 'cancelOnlyWithSession': True}
         for key in ('maskEditing', 'svgLayering', 'layerDecomposition', 'imageSizes', 'experimentalAbovePixels',
                     'referenceResolutions'):
             if key in capabilities:
@@ -159,8 +174,9 @@ def inputs(model):
         if capabilities.get('layerDecomposition'):
             limits = capabilities['layerDecomposition']
             found['layers'] = {'maxImages': {**integer(limits['minImages'], limits['maxImages']),
-                                            'default': limits['defaultImages']},
-                               'textRecognition': {'type': 'boolean', 'default': False}}
+                                            'default': limits['defaultImages']}}
+            if not limits.get('promptDriven'):
+                found['layers']['textRecognition'] = {'type': 'boolean', 'default': False}
         if capabilities.get('upscaleResolutions'):
             found['upscale'] = {'tool': 'upscale_media', 'params': upscale_parameters(model),
                                 'defaults': upscale_defaults(model)}
@@ -184,6 +200,7 @@ def inputs(model):
                                         'mode': ['generate', 'edit', 'extend']}[name], 'default': chosen[name]}
     if model['id'] == 'seedance-25':
         found['constraints'] = {'draftResolution': '480p', 'finalResolutions': ['1080p', '4k'],
+                                'adaptiveRatioRequiredForModes': ['edit', 'extend'],
                                 'adaptiveRatioRequiredAt4kFor': ['edit', 'extend', 'firstFrame', 'firstLastFrame']}
     return found
 
@@ -267,6 +284,8 @@ def forget_typical():
 
 def cancel_rule(model):
     provider = model['provider']
+    if model.get('capabilities', {}).get('imageThread'):
+        return 'until_finished'
     if model['kind'] != 'video' or provider not in ADAPTERS:
         return 'none'
     return 'until_finished' if provider == 'omni' else 'queued_only'
@@ -279,16 +298,35 @@ def output_of(model):
     kind = 'video' if model['kind'] == 'upscale' and capabilities.get('upscaleMedia') == 'video' else \
         'image' if model['kind'] == 'upscale' else model['kind']
     found = {'mimeTypes': OUTPUT_TYPES[kind] + (['image/svg+xml'] if capabilities.get('svgLayering') else [])}
+    if model['id'] == 'seedance-25':
+        found = {'mimeTypes': ['video/quicktime'], 'defaultMimeType': 'video/quicktime'}
     if 'format' in (capabilities.get('generationControls') or {}):
         found['defaultMimeType'] = 'image/png'
     return found
 
 
-def catalogue():
-    """``{'models': [...]}`` for the models the agent can run now. Runs on a database thread."""
+def media_jobs(principal, blocked):
+    """Fixed-model tools that take uploads, advertised separately from selectable models."""
+    from .registry import REGISTRY, exposed
+
+    candidates = [
+        ('transcribe_audio', 'audio-transcription', getattr(settings, 'AUDIO_TRANSCRIPTION_MODEL', 'gemini-2.5-flash'),
+         {'field': 'details.transcript'}, transcription_available(blocked)),
+        ('generate_depth', 'depth-anything-local', depth_submission.MODEL, {'mimeTypes': ['video/mp4']},
+         available(model_definition(depth_submission.MODEL), blocked)),
+    ]
+    return [{'id': identifier, 'name': name, 'tool': tool, 'output': output, 'estimatedCostCents': 0,
+             'inputs': REGISTRY[tool].schema()}
+            for tool, identifier, name, output, enabled in candidates
+            if enabled and exposed(principal, tool) and REGISTRY[tool].visible_to(principal)]
+
+
+def catalogue(principal):
+    """The catalogue of models and upload-based jobs. Runs on a database thread."""
     pricing, typical = read_pricing(), typical_seconds()
+    blocked = ai_blocked()
     models = []
-    for model in offered():
+    for model in offered(blocked=blocked):
         found = price(model, pricing)
         models.append({
             'id': model['id'], 'name': model['name'], 'kind': model['kind'], 'tool': TOOLS[model['kind']],
@@ -296,7 +334,7 @@ def catalogue():
             'badge': model.get('badge'), 'inputs': inputs(model), 'price': found,
             'typicalSeconds': typical.get(model['id']), 'cancel': cancel_rule(model),
             'output': output_of(model)})
-    return {'models': models}
+    return {'models': models, 'mediaJobs': media_jobs(principal, blocked)}
 
 
 def cheapest(models):
