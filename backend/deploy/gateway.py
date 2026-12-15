@@ -92,6 +92,8 @@ def allowed(method,path,paid_initial_routes=False,new_exports=False,magnific_ups
     if new_exports and method=="POST" and re.fullmatch(r"/api/history/exports(?:/[0-9a-f-]{36}/(?:items|finalize))?",path):return True
     # Everything else under /api is allowed except provider execution, internal worker/callback ingress and export scheduling.
     if method=='POST' and path=='/api/generate/cancel':return True
+    # Tagged-mask price quote: validates and prices an image request, stores nothing and calls no provider.
+    if method=='POST' and path=='/api/generate/image/quote':return True
     if paid_initial_routes and method=='POST' and path in ('/api/generate/image','/api/generate/video','/api/generate/video/finalize'):return True
     if paid_initial_routes and magnific_upscale and method=='POST' and path=='/api/generate/upscale':return True
     # NB3 image threads: reads, deletion and quotes create no provider work; a follow-up submission is a paid initial route.

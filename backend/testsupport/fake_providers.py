@@ -256,7 +256,7 @@ class FakeProviders:
         return None
 
     def image_requests(self):
-        """Each Gemini image generation seen so far: its model, image config and prompt texts (no image bytes)."""
+        """Each Gemini image generation seen so far: its model, image config, prompt texts and inline image digests (no bytes)."""
         with self.lock:
             payloads = list(self.gemini_payloads)
         result = []
@@ -265,7 +265,10 @@ class FakeProviders:
             if not isinstance(config, dict) or 'imageConfig' not in config:
                 continue
             parts = [part for item in data.get('contents') or [] for part in item.get('parts') or []]
-            result.append({'model': model, 'imageConfig': config['imageConfig'], 'images': sum('inlineData' in part for part in parts),
+            images = [part['inlineData'] for part in parts if 'inlineData' in part]
+            result.append({'model': model, 'imageConfig': config['imageConfig'], 'images': len(images),
+                           # Digests of the decoded inline bytes, so specs can tell which image (e.g. a previous output) was sent.
+                           'imageSha256': [hashlib.sha256(base64.b64decode(image.get('data') or '')).hexdigest() for image in images],
                            'texts': [part['text'] for part in parts if 'text' in part]})
         return result
 

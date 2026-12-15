@@ -1,5 +1,6 @@
 "use client";
 
+import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { DEPTH_ENCODER_LABELS } from "@/lib/config";
 import { costLabel } from "@/lib/cost-basis";
@@ -92,6 +93,18 @@ export function GenerationDetails({ item, creator }) {
           </Row>
         )}
       </dl>
+      {item.maskSteps && <div className="mt-3 border-t border-line pt-3">
+        <p className="text-xs font-medium text-white/70">Tagged mask edits</p>
+        <ol className="mt-2 space-y-2">
+          {item.maskSteps.map((step, i) => <li key={step.id} className="rounded-lg border border-line p-2 text-xs">
+            <div className="flex justify-between gap-2"><span className="font-medium text-white">{i + 1}. {step.tag}</span><span className="capitalize text-white/60">{step.status}</span></div>
+            <p className="mt-1 whitespace-pre-wrap break-words text-white/60">{step.instruction}</p>
+            {step.url && <a className="mt-1 inline-block text-brand" href={step.url} target="_blank" rel="noreferrer">View step output</a>}
+          </li>)}
+        </ol>
+        {item.canCancel && <button type="button" className="mt-2 text-xs text-red-300" onClick={() => useStore.getState().cancelGeneration(item.id)}>Stop remaining regions</button>}
+      </div>}
+
     </section>
   );
 }

@@ -5,7 +5,7 @@ import { useEffect, useId, useRef } from "react";
 import { useModalFocus } from "@/components/useModalFocus";
 import { useModalLayer } from "@/components/modal-stack";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { AlertTriangle, Info, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -20,6 +20,7 @@ export function ConfirmActionDialog({
   confirmLabel,
   dismissLabel = "Cancel",
   destructive = false,
+  informational = false,
   busy = false,
   maintenanceWrite = false,
   error = "",
@@ -68,10 +69,14 @@ export function ConfirmActionDialog({
           <span
             className={cn(
               "grid h-9 w-9 shrink-0 place-items-center rounded-xl",
-              destructive ? "bg-red-500/15 text-red-300" : "bg-amber-400/15 text-amber-300"
+              destructive
+                ? "bg-red-500/15 text-red-300"
+                : informational
+                  ? "bg-blue-400/15 text-blue-300"
+                  : "bg-amber-400/15 text-amber-300"
             )}
           >
-            <AlertTriangle className="h-4.5 w-4.5" />
+            {informational && !destructive ? <Info className="h-4.5 w-4.5" /> : <AlertTriangle className="h-4.5 w-4.5" />}
           </span>
           <div className="min-w-0">
             <h2 id={titleId} className="text-sm font-semibold text-white">

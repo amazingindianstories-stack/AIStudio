@@ -50,6 +50,17 @@ def generate(request, kind):
 
 
 @node_route(['POST'])
+def image_quote(request):
+    user = lookup(request)
+    if user is None:
+        return reply(request, {'error': 'UNAUTHENTICATED'}, 401)
+    try:
+        return no_store(request, submission.quote_generation(user, 'image', json_body(request)))
+    except submission.Refused as refused:
+        return reply(request, refused.body or {'error': 'Could not price edit.'}, refused.status)
+
+
+@node_route(['POST'])
 def finalize(request):
     user = lookup(request)
     if user is None: return reply(request,{'error':'UNAUTHENTICATED'},401)

@@ -9,7 +9,7 @@ from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.generation.providers import nb3_interactions
 from apps.generation.serialization import generation_item
-from . import submission
+from . import mask_regions, submission
 
 SESSION_EXPIRED = 'This image session has expired or was deleted. Generate a new image to continue.'
 
@@ -80,7 +80,8 @@ def read_thread(actor, identifier):
     turn = get_turn(actor, identifier)
     rows = list(rows_for(turn).order_by('created_at', 'id'))
     parent = next((row for row in reversed(rows) if row.status == 'succeeded'), None)
-    return {'items': [generation_item(row) for row in rows], 'parentId': str(parent.id) if parent else None,
+    chains = mask_regions.siblings(rows)
+    return {'items': [generation_item(row, chains=chains) for row in rows], 'parentId': str(parent.id) if parent else None,
             'canContinue': bool(parent and eligible(parent)), 'expiresAt': parent.interaction_expires_at if parent else None}
 
 

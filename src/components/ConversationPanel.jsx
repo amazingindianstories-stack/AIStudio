@@ -26,6 +26,7 @@ import { GenerationFolderCue, GenerationName, GenerationTimestamp, MissingMediaT
 import { GenerationStatus, waitingNote } from "./GenerationStatus";
 import { VideoFallback } from "./VideoFallback";
 import { useConfirmedAction } from "./useConfirmedAction";
+import { regenerateActionKind } from "@/lib/media-action-confirmation";
 import { aspectMaxWidth, aspectToPadding, cn, thumbUrl, generationDownloadUrl } from "@/lib/utils";
 import { LayeredCardPreview } from "./LayeredImage";
 import { generationPieces } from "@/lib/layered-generations";
@@ -355,7 +356,7 @@ export function FeedBlock({ item, index }) {
               <button
                 onClick={(e) => {
                   e.stopPropagation();
-                  confirmation.ask("regenerate", () => regenerate(item.id));
+                  confirmation.ask(regenerateActionKind(item), () => regenerate(item.id));
                 }}
                 className="grid h-8 w-8 place-items-center rounded-lg bg-black/55 text-white/85 backdrop-blur-sm transition hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/35"
                 disabled={maintenance}

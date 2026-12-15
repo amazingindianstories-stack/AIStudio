@@ -1,4 +1,5 @@
 "use client";
+import { TaggedMaskQuote } from "./TaggedMaskQuote";
 import { ImageGenerationSettings } from "./ImageGenerationSettings";
 import { capability } from "@/lib/model-registry";
 
@@ -210,7 +211,7 @@ export function SettingsToolbar({ destination = true }) {
             </Chip>
           )}
         >
-          {() => (
+          {(close) => (
             <div className="space-y-3">
               {editExtendApplies && (
                 <div>
@@ -266,7 +267,7 @@ export function SettingsToolbar({ destination = true }) {
                 value={s.resolution}
                 onChange={s.setResolution}
               />
-              <ImageOptionsSettings s={s} />
+              <ImageOptionsSettings s={s} closeSettings={close} />
               {s.mode === "video" && (videoTaskMode === "edit" || inputDrivenVideo) && (
                 <div>
                   <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted">
@@ -613,7 +614,8 @@ export function ImageOptionsSummary({ s }) {
       {s.mode === "image" && s.imageMask && supportsMaskEditing(s.model) && (
         <>
           <span className="composer-secondary-setting text-white/35">·</span>
-          <span className="composer-secondary-setting text-brand">Mask edit</span>
+          <span className="composer-secondary-setting text-brand">{s.imageMask.regions ? `${s.imageMask.regions.length} tagged region${s.imageMask.regions.length === 1 ? "" : "s"}` : "Mask edit"}</span>
+          <TaggedMaskQuote />
         </>
       )}
     </>
@@ -692,9 +694,14 @@ function ImageLayerSettings({ s }) {
   );
 }
 
-function ImageMaskSettings({ s }) {
+function ImageMaskSettings({ s, closeSettings }) {
   if (s.mode !== "image" || !supportsMaskEditing(s.model)) return null;
   if (!s.imageMask && !s.referenceImages?.length) return null;
+  // The settings popover sits above every modal; close it so it cannot cover the editor's canvas.
+  const openEditor = (options) => {
+    closeSettings?.({ restoreFocus: false });
+    s.openMaskEditor(options);
+  };
   return (
     <div className="rounded-xl border border-line bg-ink-900/50 p-2.5">
       <div className="flex items-center justify-between gap-2">
@@ -703,7 +710,7 @@ function ImageMaskSettings({ s }) {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => s.openMaskEditor({ url: s.imageMask.baseImage, existingMask: s.imageMask.mask })}
+              onClick={() => openEditor({ url: s.imageMask.baseImage, existingMask: s.imageMask.mask, existingRegions: s.imageMask.regions })}
               className="flex items-center gap-1 rounded-lg bg-brand/20 px-2 py-1 text-[11px] font-medium text-brand hover:bg-brand/30"
             >
               <Paintbrush className="h-3 w-3" /> Edit mask
@@ -720,7 +727,7 @@ function ImageMaskSettings({ s }) {
         ) : (
           <button
             type="button"
-            onClick={() => s.openMaskEditor({ url: s.referenceImages[0] })}
+            onClick={() => openEditor({ url: s.referenceImages[0] })}
             className="flex items-center gap-1 rounded-lg bg-ink-700 px-2 py-1 text-[11px] font-medium text-white/80 hover:text-white"
           >
             <Paintbrush className="h-3 w-3 text-brand" /> Paint mask on reference
@@ -729,19 +736,19 @@ function ImageMaskSettings({ s }) {
       </div>
       {s.imageMask && (
         <p className="mt-1 text-[11px] text-white/60">
-          Hard binary mask attached; output matches base image dimensions.
+          {s.imageMask.regions ? s.imageMask.regions.map((region) => region.tag).join(" → ") + ". One paid edit per region, applied in order." : "Hard binary mask attached; output matches base image dimensions."}
         </p>
       )}
     </div>
   );
 }
 
-export function ImageOptionsSettings({ s }) {
+export function ImageOptionsSettings({ s, closeSettings }) {
   const { qualities, backgrounds } = imageOptions(s);
   return (
     <>
       <ImageLayerSettings s={s} />
-      <ImageMaskSettings s={s} />
+      <ImageMaskSettings s={s} closeSettings={closeSettings} />
       {qualities.length > 0 && (
         <div>
           <Segment

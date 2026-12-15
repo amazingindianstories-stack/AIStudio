@@ -51,6 +51,7 @@ import {
 import { canFinalizeDraft } from "@/lib/seedance-finalization";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 import { useConfirmedAction } from "./useConfirmedAction";
+import { regenerateActionKind } from "@/lib/media-action-confirmation";
 import { useModalFocus } from "./useModalFocus";
 import {
   hasFullscreenMedia,
@@ -872,7 +873,7 @@ export function DetailModal() {
                 {item.seed != null && (
                   <button disabled={maintenance}
                     onClick={() => {
-                      confirmation.ask("regenerateWithSameSeed", async () => {
+                      confirmation.ask(regenerateActionKind(item, "regenerateWithSameSeed"), async () => {
                         const result = await regenerateWithSameSeed(item.id);
                         if (result === false || result?.ok === false) return result;
                         setActiveId(null);

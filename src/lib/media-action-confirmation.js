@@ -20,6 +20,13 @@ export const MEDIA_ACTION_COPY = {
     confirmLabel: "Regenerate",
     maintenanceWrite: true,
   },
+  loadChainEdit: {
+    title: "Load this edit into the composer?",
+    description:
+      "Loads this edit back into the composer, replacing your current draft. Tagged mask edits are never resent automatically; nothing is generated until you press Generate.",
+    confirmLabel: "Load",
+    informational: true,
+  },
   cloneToComposer: {
     title: "Replace the current composer?",
     description:
@@ -114,6 +121,12 @@ export const MEDIA_ACTION_COPY = {
     maintenanceWrite: true,
   },
 };
+
+/** Retry and Regenerate only reload a tagged-mask chain step into the composer (store.regenerate stops there), so they
+ *  must not ask to confirm a paid generation that never happens. */
+export function regenerateActionKind(item, kind = "regenerate") {
+  return item?.maskChain ? "loadChainEdit" : kind;
+}
 
 export function mediaActionCopy(kind) {
   const copy = MEDIA_ACTION_COPY[kind];

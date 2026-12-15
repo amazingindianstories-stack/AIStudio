@@ -25,7 +25,7 @@ def value(row, name):
     return str(result) if isinstance(result, UUID) else result
 
 
-def generation_item(row, filename=None):
+def generation_item(row, filename=None, chains=None):
     result = {camel(name): value(row, name) for name in REQUIRED}
     for name in OPTIONAL:
         item = value(row, name)
@@ -69,6 +69,11 @@ def generation_item(row, filename=None):
             result['imageReferenceFiles'] = row.submission_input['generationReferenceFiles']
         if row.submission_input['generationOptions'].get('background'):
             result['imageBackground'] = row.submission_input['generationOptions']['background']
+    if row.kind == 'image' and isinstance(row.submission_input, dict) and row.submission_input.get('maskEdit'):
+        result['imageMask'] = row.submission_input['maskEdit']
+        from .services.mask_regions import chain, public_chain
+        if chain(row):
+            result.update(public_chain(row, chains))
     # Transcriptions list under their file name, as the transcription response describes them.
     if row.kind == 'audio' and isinstance(row.submission_input, dict) and row.submission_input.get('operation') == 'audio-transcription':
         original = row.submission_input.get('originalName')

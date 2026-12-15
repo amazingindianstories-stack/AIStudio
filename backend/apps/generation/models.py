@@ -1,6 +1,7 @@
 from django.contrib.postgres.functions import RandomUUID
 from django.contrib.postgres.indexes import HashIndex
 from django.db import models
+from django.db.models.fields.json import KeyTransform
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import Lower
 from apps.common.indexes import PostgreSQLIndex
@@ -150,6 +151,7 @@ class Generation(models.Model):
                 condition=models.Q(mcp_token_id__isnull=False)),
             HashIndex(name='generations_url_hash_idx', fields=['url']),
             PostgreSQLIndex(name='generations_agent_run_idx', fields=['agent_run_id'], condition=models.Q(agent_run_id__isnull=False)),
+            PostgreSQLIndex(KeyTransform('rootId', KeyTransform('maskChain', 'submission_input')), name='generations_mask_chain_idx'),
         ]
 
 

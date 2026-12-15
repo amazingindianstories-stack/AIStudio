@@ -21,6 +21,7 @@ from ..library_filters import (apply_library_filters, parse_library_filters, lib
     query_fingerprint, decode_library_cursor, encode_library_cursor)
 from ..models import Generation
 from ..serialization import generation_details, generation_item
+from . import mask_regions
 from ..updates import operand_text
 
 JS_WHITESPACE = '\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
@@ -174,7 +175,8 @@ def query_history(params, *, options=None, user=None):
     more = len(selected) > limit
     page = selected[:limit]
     names = batch_resolve_generation_filenames([row.id for row in page])
-    items = [generation_item(row, names.get(str(row.id), {}).get('filename')) for row in page]
+    chains = mask_regions.siblings(page)
+    items = [generation_item(row, names.get(str(row.id), {}).get('filename'), chains) for row in page]
     next_cursor = None
     if more and page:
         last = page[-1]
@@ -205,6 +207,7 @@ def get_generations(identifiers, *, media_only=False, user=None, detail=False):
         source = visibility.visible(user, source)
     rows = {str(row.id): row for row in source.filter(pk__in=[value for value in wanted.values() if value])}
     names = batch_resolve_generation_filenames(list(rows))
+    chains = mask_regions.siblings(rows.values())
     items, missing, seen = [], [], set()
     for value in identifiers:
         row = rows.get(wanted[value])
@@ -212,7 +215,7 @@ def get_generations(identifiers, *, media_only=False, user=None, detail=False):
             missing.append(value)
         elif str(row.id) not in seen:
             seen.add(str(row.id))
-            item = generation_item(row, names.get(str(row.id), {}).get('filename'))
+            item = generation_item(row, names.get(str(row.id), {}).get('filename'), chains)
             items.append({**item, **generation_details(row)} if detail else item)
     return {'items': items, 'missing': missing}
 

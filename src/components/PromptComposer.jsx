@@ -1073,7 +1073,7 @@ export function PromptComposer() {
             </Chip>
           )}
         >
-          {() => (
+          {(close) => (
             <div className="space-y-3">
               {/* Seedance 2.5 maps the selected mode to an explicit omni task
                   type when references are attached (see providers/seedance.js). */}
@@ -1133,7 +1133,7 @@ export function PromptComposer() {
                 value={s.resolution}
                 onChange={s.setResolution}
               />
-              <ImageOptionsSettings s={s} />
+              <ImageOptionsSettings s={s} closeSettings={close} />
               {s.mode === "video" && (videoTaskMode === "edit" || inputDrivenVideo) && (
                 <div>
                   <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-white/40">

@@ -505,13 +505,15 @@ async function uploadDraftBinaryReferences(state) {
   ];
   const sendsMask = Boolean(state.mode === "image" && state.imageMask && supportsMaskEditing(state.model));
   const mask = sendsMask
-    ? [{ value: state.imageMask.baseImage, label: "mask-base" }, { value: state.imageMask.mask, label: "mask" }]
+    ? [{ value: state.imageMask.baseImage, label: "mask-base" }, ...(state.imageMask.regions || [{ mask: state.imageMask.mask }]).map((region, i) => ({ value: region.mask, label: `mask-${i + 1}` }))]
     : [];
   const uploaded = await uploadInlineReferences([...references, ...frames, ...mask], uploadOne);
   const [firstFrame, lastFrame, continuationFrame, baseImage, maskImage] = uploaded.slice(references.length);
   return { referenceImages: uploaded.slice(0, references.length), referenceIds: referenceIdsFor(state),
     firstFrame, lastFrame, continuationFrame,
-    ...(sendsMask ? { imageMask: { ...state.imageMask, baseImage, mask: maskImage } } : {}) };
+    ...(sendsMask ? { imageMask: { ...state.imageMask, baseImage, ...(state.imageMask.regions
+      ? { regions: state.imageMask.regions.map((region, i) => ({ ...region, mask: uploaded[references.length + 4 + i] })) }
+      : { mask: maskImage }) } } : {}) };
 }
 
 export const CLEAR_SELECTION_PATCH = {
@@ -1880,7 +1882,7 @@ export const useStore = create((set, get) => ({
     const item = findItem(get(), id);
     if (!item) return { ok: false, error: "This generation is no longer available." };
     if (isMagnificUpscale(item)) return reopenUpscale(get, set, item);
-    set({ mode: item.kind, prompt: item.prompt });
+    set({ mode: item.kind, prompt: item.maskChain?.originalPrompt ?? item.prompt });
     return { ok: true };
   },
 
@@ -1903,7 +1905,7 @@ export const useStore = create((set, get) => ({
     const cloned = await get().cloneToComposer(id);
     if (cloned?.ok === false) return cloned;
     // A fallback model makes a different job: leave it in the composer, with its notice, unsent.
-    if (cloned?.notice) return { ok: true };
+    if (cloned?.notice || original.maskChain) return { ok: true };
     if (!get().prompt.trim()) return { ok: false, error: "The saved prompt is empty." };
     await get().generate();
     return { ok: true };
@@ -1922,7 +1924,7 @@ export const useStore = create((set, get) => ({
     if (!item || item.seed == null) return { ok: false, error: "The original seed is unavailable." };
     const cloned = await get().cloneToComposer(id);
     if (cloned?.ok === false) return cloned;
-    if (cloned?.notice) return { ok: true };
+    if (cloned?.notice || item.maskChain) return { ok: true };
     set({ seed: item.seed });
     if (!get().prompt.trim()) return { ok: false, error: "The saved prompt is empty." };
     await get().generate();
@@ -2133,6 +2135,7 @@ export const useStore = create((set, get) => ({
       imageGenerationOptions: item.imageGenerationOptions || {},
       imageQuality: imageQualityFor(composerModel(item.model), item.imageQuality),
       imageBackground: imageBackgroundFor(composerModel(item.model), item.imageBackground),
+      imageMask: item.maskChain ? item.imageMask || null : null,
       imageLayers: item.imageLayers
         ? { enabled: true, maxImages: item.imageLayers.maxImages, textRecognition: item.imageLayers.textRecognition === true }
         : { enabled: false, maxImages: 30, textRecognition: false },
@@ -2151,7 +2154,7 @@ export const useStore = create((set, get) => ({
       videoNotes: (item.referenceVideos ?? []).map((ref, i) => ({ ref, name: `Video ${i + 1}` })),
       unavailableReferences: [],
       referenceReorderUndo: null,
-      prompt: item.prompt,
+      prompt: item.maskChain?.originalPrompt ?? item.prompt,
       referenceImages: [],
       referenceKinds: [],
     });

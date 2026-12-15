@@ -320,8 +320,9 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
             payload = {'assembled': assembled, 'aspectRatio': ratio, 'imageSize': size, 'modelDisplay': model, 'seed': seed,
                        'options': options, 'mediaParts': media_parts}
             if mask_edit:
+                from .mask_regions import base_image
                 payload['maskEdit'] = {
-                    'baseImage': deps.storage().read_as_base64(mask_edit['baseImage']),
+                    'baseImage': deps.storage().read_as_base64(base_image(item, mask_edit['baseImage'])),
                     'mask': deps.storage().read_as_base64(mask_edit['mask']),
                 }
             if task:

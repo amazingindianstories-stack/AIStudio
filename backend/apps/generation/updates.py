@@ -46,7 +46,9 @@ def read_generation_updates(since, limit=PAGE_LIMIT, after_id=None):
     cursor = {'since': rows[-1].updated_at, 'afterId': str(rows[-1].id)} if more else None
     from apps.library.filenames import batch_resolve_generation_filenames
     names = batch_resolve_generation_filenames([row.id for row in rows + active])
-    return [generation_item(row, names.get(str(row.id), {}).get('filename')) for row in rows + active], cursor, more
+    from .services.mask_regions import siblings
+    chains = siblings(rows + active)
+    return [generation_item(row, names.get(str(row.id), {}).get('filename'), chains) for row in rows + active], cursor, more
 
 
 import time

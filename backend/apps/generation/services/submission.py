@@ -103,6 +103,12 @@ def quote_generation(actor, kind, body):
         raise invalid(error) from None
     except Exception:
         raise Refused(500, {'error': 'Failed to price the generation request.'}) from None
+    regions = ((item.get('submissionInput') or {}).get('maskEdit') or {}).get('regions')
+    if regions:
+        # One paid edit per tagged region; cost is already the sum, the price is the per-edit price times the count.
+        count = len(regions)
+        return {'kind': kind, 'model': item['model'], 'costCents': cost,
+                'priceCents': count * user_price(item['model'], cost // count), 'generationCount': count}
     return {'kind': kind, 'model': item['model'], 'costCents': cost, 'priceCents': user_price(item['model'], cost)}
 
 
@@ -154,6 +160,11 @@ def submit_generation(actor, kind, body, *, idempotency_key=None, origin=None, a
         # a second billable job. Prepared values are not part of the fingerprint.
         created = {}
         def submit():
+            if ((prepared.get('submissionInput') or {}).get('maskEdit') or {}).get('regions'):
+                from .mask_regions import persist_chain
+                created['item'] = persist_chain({**item, **prepared, **origin_values(origin), 'id': str(identifier),
+                    'status': 'queued', 'userId': str(actor.id), 'createdAt': now, 'updatedAt': now}, admit)
+                return {'id': created['item']['id']}
             admitted(admit, {**item, **prepared, 'id': str(identifier)})
             created['item'] = enqueue.finish_enqueue({**item, **origin_values(origin)}, prepared, identifier, now, actor.id)
             return {'id': created['item']['id']}
