@@ -6,6 +6,7 @@
 | [architecture/ADR-django-authoritative-backend.md](architecture/ADR-django-authoritative-backend.md) | Why Django owns the backend |
 | [architecture/permanent-generation-names.md](architecture/permanent-generation-names.md) | Permanent generation names, their upgrade, and library delete/move authorization |
 | [architecture/generation-cancellation.md](architecture/generation-cancellation.md) | Provider-backed generation cancellation, its paid-guard allowance and the provider cancel audit |
+| [architecture/gemini-image-retries.md](architecture/gemini-image-retries.md) | Nano Banana 3 busy (429/503) retries inside one paid claim and their billing safety rules |
 | [architecture/agent-access.md](architecture/agent-access.md) | Agent (MCP) access: tokens, the OAuth 2.1 server, the per-user opt-in, spending controls and the interface for the MCP service |
 | [architecture/mcp-server.md](architecture/mcp-server.md) | The MCP server: request path, access checks and kill switches, every tool, quotes and holds, resources, prompts, the dev harness |
 | [architecture/canvas-board-sync.md](architecture/canvas-board-sync.md) | Conflict-safe board autosave: the versioned save contract, board polling, the client merge and local drafts |

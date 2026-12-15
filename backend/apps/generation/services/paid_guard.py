@@ -277,7 +277,7 @@ def transcribe(run,claimed,*args,**kwargs):
  finally:STATE.active=None
 def check_request(transport,method,url,body):
  """HttpTransport.request: anything but GET/HEAD must be a requested provider cancel or the active claim's one quoted POST,
- claimed ATTEMPTING->SUBMITTING."""
+ claimed ATTEMPTING->SUBMITTING, or a Nano Banana 3 busy retry that ``unbilled_answer`` permitted."""
  if not enabled():return
  from django.db import connection
  from apps.integrations.transport import ProviderError

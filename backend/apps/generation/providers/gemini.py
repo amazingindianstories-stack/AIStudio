@@ -189,7 +189,7 @@ def generate_image(input, *, transport=None, env=None, signal=None):
     signal = signal or Cancellation()
     signal.check()
     from apps.generation.services import paid_guard
-    retry, waited_ms, busy = 0, 0, None
+    retry, waited_ms, busy, delay = 0, 0, None, None
     while True:
         if busy is not None:
             signal.request_started = False
