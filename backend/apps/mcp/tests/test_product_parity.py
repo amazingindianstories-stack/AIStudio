@@ -112,7 +112,7 @@ class ProductParityTests(StorageMixin, McpCase):
                 url=self.store(f'generations/{name}-4k.png', data, 'image/png'), user_id=self.user.id, created_at=1, updated_at=1)
         _, row = self.start('generate_image', {'model': 'nano-banana-3', 'prompt': 'Replace the masked area',
                                                'baseImageId': str(images['base'].id), 'maskImageId': str(images['mask'].id)})
-        self.assertEqual(row.submission_input['generationOptions'], {'background': 'opaque'})
+        self.assertEqual(row.submission_input['generationOptions'], {'background': 'auto'})
         deps = Dependencies()
         deps.assets, deps.pricing = [], []
         deps.assemble = Mock(return_value={'instruction': 'Replace the masked area', 'groups': []})
