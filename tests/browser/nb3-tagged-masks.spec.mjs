@@ -182,6 +182,34 @@ test('Tagged regions submit one paid NB3 edit per tag, in order, each step editi
   await expect(page.getByText('2. Sky')).toBeVisible();
   await expect(page.getByRole('link', { name: 'View step output' })).toHaveCount(2);
   await page.screenshot({ path: testInfo.outputPath('03-chain-details.png') });
+
+  // Retry on the second step only reloads the original prompt and both regions: it confirms a load, never a paid
+  // generation, and nothing is submitted until Generate is pressed.
+  await page.keyboard.press('Escape');
+  await page.locator('textarea').first().fill('A draft the retry replaces');
+  let submits = 0;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/generate/image' && request.method() === 'POST') submits += 1;
+  });
+  const stepTwo = page.locator(`[data-testid="media-card-${rows[1].id}"]:visible`).first();
+  await stepTwo.hover();
+  await stepTwo.getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menuitem', { name: /^Retry/ }).click();
+  const confirm = page.getByRole('alertdialog');
+  await expect(confirm).toContainText('Loads this edit back into the composer');
+  await expect(confirm).not.toContainText('paid');
+  await page.screenshot({ path: testInfo.outputPath('03b-retry-step-confirm.png') });
+  await confirm.getByRole('button', { name: 'Load', exact: true }).click();
+  await expect(confirm).toBeHidden();
+  await expect(page.locator('textarea').first()).toHaveValue(prompt);
+  await page.getByRole('button', { name: 'Generation settings', exact: true }).click();
+  await expect(page.getByText('Shirt → Sky. One paid edit per region, applied in order.')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('03c-retry-step-composer.png') });
+  await page.getByRole('button', { name: 'Generation settings', exact: true }).click();
+  await page.waitForTimeout(3000);
+  expect(submits).toBe(0);
+  expect((await fakeImageRequests()).slice(before)).toHaveLength(2);
+  expect(await chain()).toHaveLength(2);
   writeFileSync(testInfo.outputPath('chain.json'), JSON.stringify({ rows: rows.map(({ id, status, cost_cents, chain }) => ({ id, status, cost_cents, tag: chain.tag, index: chain.index, previousId: chain.previousId })), activity, requests: requests.map(({ images, imageSha256, texts, imageConfig }) => ({ images, imageSha256, texts, imageConfig })), firstOutput }, null, 2));
 });
 

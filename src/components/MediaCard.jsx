@@ -37,6 +37,7 @@ import { CardContextMenu } from "./CardContextMenu";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 import { CreatorAvatar, GenerationDetails } from "./GenerationDetails";
 import { useConfirmedAction } from "./useConfirmedAction";
+import { regenerateActionKind } from "@/lib/media-action-confirmation";
 import { LayeredCardPreview } from "./LayeredImage";
 import { generationPieces } from "@/lib/layered-generations";
 import { ProgressiveImage } from "./ProgressiveImage";
@@ -371,7 +372,7 @@ export const MediaCard = memo(function MediaCard({
         icon: RefreshCw,
         disabled: generating,
         reason: busyReason,
-        onSelect: ask("regenerate", () => regenerate(item.id)),
+        onSelect: ask(regenerateActionKind(item), () => regenerate(item.id)),
       },
       failed && item.moderationBlocked && item.kind === "video" && {
         key: "retry-text",
