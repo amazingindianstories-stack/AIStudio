@@ -131,7 +131,7 @@ for (const width of [1440, 1024, 390]) {
     // The token works through the same Next transport an agent uses.
     const me = await bearerMe(baseURL, token);
     expect(me.status).toBe(200);
-    expect((await me.json()).caps).toEqual({ tokenDailyCapCents: 750, autoApproveCents: 15, userDailyCapCents: 2000, activeJobs: 4, confirmAtCents: 100 });
+    expect((await me.json()).caps).toEqual({ tokenDailyCapCents: 750, autoApproveCents: 15, userDailyCapCents: 300000, activeJobs: 4, confirmAtCents: 100 });
 
     // The token is never readable again, even after a reload.
     await page.reload();
@@ -200,13 +200,13 @@ for (const width of [1440, 1024, 390]) {
     await expect(card.getByRole('checkbox', { name: /Browse the library/ })).toBeChecked();
     await expect(card.getByRole('checkbox', { name: /Create images and videos/ })).toBeChecked();
     await expect(card.getByRole('checkbox', { name: /Admin reports/ })).not.toBeChecked();
-    await expect(card.getByRole('textbox', { name: 'Daily limit for this app', exact: true })).toHaveValue('10');
+    await expect(card.getByRole('textbox', { name: 'Daily limit for this app', exact: true })).toHaveValue('3000');
     await expect(card.getByRole('textbox', { name: 'Auto-approve up to', exact: true })).toHaveValue('25');
     await page.screenshot({ path: info.outputPath('consent.png'), fullPage: true });
     await pixelClean(page, card);
-    await card.getByRole('textbox', { name: 'Daily limit for this app', exact: true }).fill('25');
+    await card.getByRole('textbox', { name: 'Daily limit for this app', exact: true }).fill('3000.01');
     await card.getByRole('button', { name: 'Allow' }).click();
-    await expect(card.getByText('Choose a daily limit up to $20.00.')).toBeVisible();
+    await expect(card.getByText('Choose a daily limit up to $3,000.00.')).toBeVisible();
     await pixelClean(page, card);
     await card.getByRole('textbox', { name: 'Daily limit for this app', exact: true }).fill('5');
     await card.getByRole('textbox', { name: 'Auto-approve up to', exact: true }).fill('10');
@@ -231,7 +231,7 @@ for (const width of [1440, 1024, 390]) {
     expect(issued.body).toMatchObject({ token_type: 'Bearer', expires_in: 3600, scope: 'veevee.read veevee.generate' });
     const me = await bearerMe(baseURL, issued.body.access_token);
     expect(me.status).toBe(200);
-    expect(await me.json()).toMatchObject({ kind: 'oauth', clientName: 'Scripted PKCE client', caps: { tokenDailyCapCents: 1000, autoApproveCents: 25 } });
+    expect(await me.json()).toMatchObject({ kind: 'oauth', clientName: 'Scripted PKCE client', caps: { tokenDailyCapCents: 300000, autoApproveCents: 25 } });
 
     const rotated = await form(baseURL, server.token_endpoint, { grant_type: 'refresh_token', client_id: clientId,
       refresh_token: issued.body.refresh_token });
@@ -241,7 +241,7 @@ for (const width of [1440, 1024, 390]) {
     const dialog = await openAgentTab(page);
     const app = dialog.getByRole('listitem').filter({ hasText: 'Scripted PKCE client' });
     await expect(app).toContainText('Browse the library');
-    await expect(app).toContainText('$0.00 of $10.00 today · auto-approve 25¢');
+    await expect(app).toContainText('$0.00 of $3,000.00 today · auto-approve 25¢');
     await page.screenshot({ path: info.outputPath('connected-apps.png') });
     await pixelClean(page, dialog);
 
