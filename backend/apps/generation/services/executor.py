@@ -228,7 +228,8 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
                           event='generation_execution_deferred')
             return {'kind': 'pending', 'item': current}
         failure = {'status': 'failed', 'error': str(error) or {'video': 'Video task creation failed.', 'text': 'Text generation failed.'}.get(item.kind, 'Image generation failed.'),
-            'moderation_blocked': getattr(error, 'code', None) == 'moderation', 'completed_at': now_ms(), 'updated_at': now_ms()}
+            'moderation_blocked': getattr(error, 'code', None) == 'moderation', 'cancellation_state': None,
+            'completed_at': now_ms(), 'updated_at': now_ms()}
         responses = provider_responses(error, item)
         if getattr(error, 'code', None) == 'moderation' and portrait_prepare.privacy_rejection(str(error), {'error': {'code': getattr(error, 'upstream_code', '')}}) and portrait_prepare.learn_from_rejection(item):
             failure['error'] = portrait_prepare.REJECTED_MESSAGE     # a face the detector missed is now a portrait; Retry sends it as one
@@ -264,8 +265,12 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
         return {'kind': 'failed', 'item': failed}
     timestamp = now_ms()
     updates['updated_at'] = max(timestamp, expected.updated_at + 1)
-    if updates.get('status') == 'succeeded':
-        updates['completed_at'] = timestamp
+    if updates.get('status') == 'cancelled':
+        updates.update(completed_at=timestamp, next_poll_at=None)
+    elif updates.get('status') in ('succeeded', 'failed'):
+        updates.setdefault('cancellation_state', None)
+        if updates.get('status') == 'succeeded':
+            updates['completed_at'] = timestamp
     for attempt in range(3):
         try:
             current=_persist_completion(expected,owner,updates,timestamp)

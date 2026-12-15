@@ -171,6 +171,20 @@ class ImageThreadTests(TransactionTestCase):
         self.assertTrue(Generation.objects.filter(pk=self.root.id).exists())
         self.assertEqual((DeletedGenerationCost.objects.count(), ActivityLog.objects.filter(action='delete').count()), (0, 0))
 
+    def test_admin_history_delete_refuses_any_turn_while_its_thread_has_active_work(self):
+        from apps.generation.history_writes import history_mutation
+        active = self.child(status='queued', task_id=None)
+        request = SimpleNamespace(method='DELETE', query_params=SimpleNamespace(getlist=lambda name: [str(self.root.id)]))
+        with patch.object(provider, 'delete') as delete:
+            response = history_mutation(request, self.user)
+        self.assertEqual((response.status_code, response.data['error']), (409, 'GENERATION_REQUIRES_RECONCILIATION'))
+        delete.assert_not_called()
+        self.assertTrue(Generation.objects.filter(pk=self.root.id).exists())
+        Generation.objects.filter(pk=active.id).update(status='failed')
+        with patch.dict('os.environ', {'MOCK_GENERATION': '1'}):
+            self.assertEqual(history_mutation(request, self.user).status_code, 200)
+        self.assertFalse(Generation.objects.filter(pk=self.root.id).exists())
+
     def test_expiry_cleanup_is_local_only_and_never_revisits_cleared_rows(self):
         child = self.child()
         with patch.object(provider, 'delete') as delete, patch.object(provider, 'request') as request, \
@@ -463,3 +477,52 @@ class ImageThreadHTTPTests(TransactionTestCase):
         result = executor.process_generation(identifier, owner='test-native-finish', heartbeat=False, env={}, image_execute=finish)
         self.assertEqual(result['kind'], 'succeeded')
         self.assertEqual(len(submitted), 1)
+
+    def queued_followup(self, key):
+        self.cookie()
+        first = self.client.post('/api/generate/image', {'model': 'Nano Banana 3', 'prompt': 'A teapot',
+            'aspectRatio': '4:5', 'resolution': '2K'}, content_type='application/json')
+        root = Generation.objects.get(pk=first.json()['id'])
+        Generation.objects.filter(pk=root.id).update(status='succeeded', task_id='native-root', url='/api/media/root.png',
+            interaction_expires_at=now_ms() + provider.TTL_MS)
+        followup = self.client.post('/api/generate/image/follow-up', {'parentId': str(root.id), 'prompt': 'Make it blue'},
+                                    content_type='application/json', HTTP_IDEMPOTENCY_KEY=key)
+        self.assertEqual(followup.status_code, 200, followup.content)
+        self.assertGreater(followup.json()['costCents'], 0)
+        return root, followup.json()['id']
+
+    def test_followup_whose_parent_expired_in_the_queue_fails_unbilled_without_a_request(self):
+        from .services import executor
+        root, identifier = self.queued_followup('expired-in-queue')
+        Generation.objects.filter(pk=root.id).update(interaction_expires_at=now_ms() - 1)
+        created = []
+        def execute(item, **kwargs):
+            image_threads.parent_for_execution(item)
+            created.append(item.id)
+        result = executor.process_generation(identifier, owner='test-expired-parent', heartbeat=False, env={}, image_execute=execute)
+        self.assertEqual(result['kind'], 'failed')
+        row = Generation.objects.get(pk=identifier)
+        self.assertEqual((row.status, row.error, row.cost_cents, row.cost_basis, created),
+                         ('failed', image_threads.SESSION_EXPIRED, 0, 'not_billed', []))
+
+    def test_worker_settled_turns_clear_cancellation_and_cancelled_turns_stop_polling(self):
+        from .services import executor, image_execution
+        outcomes = {'succeeded': {'status': 'succeeded', 'url': '/api/media/native-master.png'},
+                    'cancelled': {'status': 'cancelled', 'cancellation_state': 'confirmed', 'cost_basis': 'cancelled_billing_unconfirmed'}}
+        for index, (status, outcome) in enumerate(outcomes.items()):
+            root, identifier = self.queued_followup(f'settle-{status}')
+            def start(item, *, on_task, **kwargs):
+                on_task(f'native-{status}', interaction_expires_at=now_ms() + provider.TTL_MS)
+                raise image_execution.task_pending()
+            executor.process_generation(identifier, owner=f'test-start-{index}', heartbeat=False, env={}, image_execute=start)
+            Generation.objects.filter(pk=identifier).update(cancellation_state='requested')
+            result = executor.process_generation(identifier, owner=f'test-settle-{index}', heartbeat=False, env={},
+                                                 image_execute=lambda item, outcome=outcome, **kwargs: dict(outcome))
+            self.assertEqual(result['kind'], status)
+            row = Generation.objects.get(pk=identifier)
+            self.assertEqual(row.status, status)
+            self.assertEqual(row.cancellation_state, None if status == 'succeeded' else 'confirmed')
+            self.assertIsNotNone(row.completed_at)
+            if status == 'cancelled':
+                self.assertIsNone(row.next_poll_at)
+            Generation.objects.filter(image_thread_id=root.id).delete()

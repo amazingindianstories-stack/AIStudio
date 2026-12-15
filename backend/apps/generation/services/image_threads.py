@@ -5,6 +5,7 @@ from django.db import transaction, connection
 from apps.common.leases import now_ms
 from apps.common.responses import log_activity
 from apps.integrations.errors import ProviderError
+from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.generation.providers import nb3_interactions
 from apps.generation.serialization import generation_item
@@ -41,12 +42,19 @@ def parent_for_execution(item):
     # Recheck at execution: a job can wait in the queue past the parent's retention boundary.
     metadata = item.submission_input or {}
     if metadata.get('threadParentId') != str(item.image_parent_id) or metadata.get('threadId') != str(item.image_thread_id):
-        raise ValueError('Image session metadata does not match its admitted request.')
+        raise not_sent('Image session metadata does not match its admitted request.')
     parent = Generation.objects.filter(pk=item.image_parent_id, image_thread_id=item.image_thread_id,
                                        user_id=item.user_id, project_id=item.project_id).first()
     if parent is None or not eligible(parent):
-        raise ValueError(SESSION_EXPIRED)
+        raise not_sent(SESSION_EXPIRED)
     return parent
+
+
+def not_sent(message):
+    # Refused before any provider request: the turn was certainly not billed.
+    error = ValueError(message)
+    error.billing = {'cost_cents': 0, 'cost_basis': cost_basis.NOT_BILLED}
+    return error
 
 
 def record_oversize(item):

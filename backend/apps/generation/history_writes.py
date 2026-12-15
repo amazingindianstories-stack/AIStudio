@@ -5,6 +5,7 @@ references and finalized exports can still point at the immutable media master.
 """
 from django.core.exceptions import ValidationError
 from django.db import DataError, transaction
+from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
@@ -104,8 +105,10 @@ def history_mutation(request, user):
                 return Response({'error': 'Not found.'}, status=404)
             # History deletion is not a provider cancellation/reconciliation
             # protocol. Keep active or ambiguous paid-work evidence durable.
-            if item.status in ('queued','running','pending') or item.provider_status in (
-                    'SUBMISSION_PENDING','SUBMISSION_UNCERTAIN'):
+            # A thread's turns execute against their parent, so any active turn holds every row in its thread.
+            scope = Generation.objects.filter(image_thread_id=thread) if thread else Generation.objects.filter(pk=item.pk)
+            if scope.filter(Q(status__in=('queued','running','pending')) | Q(provider_status__in=(
+                    'SUBMISSION_PENDING','SUBMISSION_UNCERTAIN'))).exists():
                 return Response({'error':'GENERATION_REQUIRES_RECONCILIATION',
                     'message':'Active or uncertain generation work must finish or be reconciled before deletion.'},status=409)
             detail = deletion_detail(item)
