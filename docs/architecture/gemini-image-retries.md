@@ -1,12 +1,17 @@
 # Nano Banana 3 busy retries
 
 Nano Banana 3 image generation and editing retry an HTTP 429 or 503 answer in
-place, because those answers are unbilled and come back within seconds. Other
-Gemini models still fail at once with the busy state.
+place, because those answers are unbilled and come back within seconds. This
+covers both the generateContent path and the default Interactions session path
+(the create POST of a new session or a follow-up turn; its GET, cancel and
+DELETE requests are never retried this way). Other Gemini models still fail at
+once with the busy state.
 
-The Gemini adapter (`backend/apps/generation/providers/gemini.py`) retries up to
-three times, waiting about 2, 5 and 12 seconds with up to 20% jitter. A
-provider RetryInfo delay is a minimum. The waits together stay within 24
+One helper, `post_retrying_busy` in the Gemini adapter
+(`backend/apps/generation/providers/gemini.py`), serves both paths; the
+Interactions adapter (`nb3_interactions.py`) uses it for its create POST. It
+retries up to three times, waiting about 2, 5 and 12 seconds with up to 20%
+jitter. A provider RetryInfo delay is a minimum. The waits together stay within 24
 seconds and inside the job's execution deadline; a wait that does not fit
 ends the job with the last busy answer and the existing busy copy. A worker
 stop during a wait, or before the next POST goes on the wire, ends the same way.

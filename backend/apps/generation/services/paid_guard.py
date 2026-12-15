@@ -330,7 +330,7 @@ def check_request(transport,method,url,body):
   with connection.cursor() as cursor:cursor.execute('SELECT goal4_preview_paid_budget.transition(%s,%s,%s,%s)',[active['id'],fingerprint(active['contract']),'ATTEMPTING','SUBMITTING'])
   active['posted']=True
 def unbilled_answer(record):
- """gemini.generate_image: the active Nano Banana 3 POST was answered with an unbilled 429/503, which permits one more
+ """gemini.post_retrying_busy (generateContent or an Interactions create): the active Nano Banana 3 POST was answered with an unbilled 429/503, which permits one more
  POST in the same claim. A billed, missing or unknown answer never reaches here, so the claim stays spent."""
  if not enabled():return True
  from apps.generation.model_registry import model_definition

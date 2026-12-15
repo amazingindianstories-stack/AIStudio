@@ -174,6 +174,41 @@ def busy_retry_delay_ms(retry, text, waited_ms, signal):
     return delay
 
 
+def post_retrying_busy(send, failure, signal, *, retry):
+    """The answer to one paid POST. ``send()`` puts it on the wire; ``failure(answer)`` is the error, with its
+    provider record, for an answer that is not ok. With ``retry``, an unbilled busy answer is waited out and sent
+    again in the same paid claim; otherwise, and once no retry fits, it fails now with the busy state."""
+    from apps.generation.services import paid_guard
+    attempt, waited_ms, busy, delay = 0, 0, None, None
+    prior = signal.request_started
+    while True:
+        admitted = signal.requests_admitted
+        if busy is not None:
+            signal.request_started = prior
+        try:
+            if busy is not None:
+                signal.wait(delay)
+            response = send()
+        except Exception as error:
+            if busy is None or (signal.requests_admitted > admitted
+                                and getattr(error, 'may_have_submitted', True) is not False):
+                raise
+            signal.request_started = True
+            raise busy
+        signal.request_started = True
+        if response.ok:
+            return response
+        error = failure(response)
+        if response.status not in UNPROCESSED_STATUSES:
+            raise error
+        error.may_have_submitted = False
+        error.provider_response['unbilled'] = True
+        delay = busy_retry_delay_ms(attempt, response.text, waited_ms, signal) if retry else None
+        if delay is None or not paid_guard.unbilled_answer(error.provider_response):
+            raise error
+        attempt, waited_ms, busy = attempt + 1, waited_ms + delay, error
+
+
 def generate_image(input, *, transport=None, env=None, signal=None):
     env = os.environ if env is None else env
     credentials = google_genai.auth_headers(env)
@@ -188,39 +223,13 @@ def generate_image(input, *, transport=None, env=None, signal=None):
         max_response_bytes=256 * 1024 * 1024 if streaming else MAX_RESPONSE_BYTES)
     signal = signal or Cancellation()
     signal.check()
-    from apps.generation.services import paid_guard
-    retry, waited_ms, busy, delay = 0, 0, None, None
-    prior = signal.request_started
-    while True:
-        admitted = signal.requests_admitted
-        if busy is not None:
-            signal.request_started = prior
-        try:
-            if busy is not None:
-                signal.wait(delay)
-            response = transport.request('POST', url,
-                headers={'Content-Type': 'application/json', **credentials}, body=body, signal=signal)
-        except Exception as failure:
-            if busy is None or (signal.requests_admitted > admitted
-                                and getattr(failure, 'may_have_submitted', True) is not False):
-                raise
-            signal.request_started = True
-            raise busy
-        signal.request_started = True
-        if response.ok:
-            break
-        error = ProviderError(f'Gemini image error ({response.status}): {response.text[:400]}', status=response.status,
-                              provider_response=provider_errors.capture('gemini', phase='create', status=response.status,
-                                                                        body=response.text, headers=response.headers))
-        if response.status not in UNPROCESSED_STATUSES:
-            raise error
-        error.may_have_submitted = False
-        error.provider_response['unbilled'] = True
-        delay = busy_retry_delay_ms(retry, response.text, waited_ms, signal) if model in BUSY_RETRY_MODELS else None
-        # Other models fail now with the busy state; the user retries once the limit clears.
-        if delay is None or not paid_guard.unbilled_answer(error.provider_response):
-            raise error
-        retry, waited_ms, busy = retry + 1, waited_ms + delay, error
+    response = post_retrying_busy(
+        lambda: transport.request('POST', url, headers={'Content-Type': 'application/json', **credentials}, body=body,
+                                  signal=signal),
+        lambda answer: ProviderError(f'Gemini image error ({answer.status}): {answer.text[:400]}', status=answer.status,
+                                     provider_response=provider_errors.capture('gemini', phase='create', status=answer.status,
+                                                                               body=answer.text, headers=answer.headers)),
+        signal, retry=model in BUSY_RETRY_MODELS)
     result = response.json()
     if streaming:
         result = merge_stream(result)

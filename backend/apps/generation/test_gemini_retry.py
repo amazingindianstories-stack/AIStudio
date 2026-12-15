@@ -290,6 +290,65 @@ class RetryTests(TransactionTestCase):
         self.assertEqual(network.call_count, 2)
 
 
+class SessionRetryTests(TransactionTestCase):
+    """The default NB3 path: the Interactions create POST retries the same way; its poll never does."""
+    setUp = RetryTests.setUp
+    image = RetryTests.image
+    run_job = RetryTests.run_job
+    guarded = RetryTests.guarded
+
+    def job(self, **values):
+        return fixtures.GeminiThrottleTests.job(self, model='Nano Banana 3', submission_input={'interactionSession': True},
+                                                **values)
+
+    def run_session(self, item, responses):
+        from .providers import omni
+        sent, ledger, guard = self.guarded(item, responses)
+        with patch.dict('os.environ', {'GCP_PROJECT_ID': 'fixture'}), guard, patch.object(
+                omni, 'authentication', lambda env: (omni.build_endpoint(), {})):
+            outcome = self.run_job(item)
+        return outcome, [method for method, _ in sent], ledger
+
+    def accepted(self):
+        return HttpResult(200, json.dumps({'id': 'turn-one', 'created': '2026-12-14T12:00:00Z'}).encode())
+
+    def completed(self):
+        return HttpResult(200, json.dumps({'status': 'completed', 'steps': [{'type': 'model_output', 'content': [
+            {'type': 'image', 'mime_type': 'image/png', 'data': base64.b64encode(png_bytes()).decode()}]}]}).encode())
+
+    def test_busy_create_then_success_stores_the_image_in_the_same_running_claim(self):
+        for status in (429, 503):
+            with self.subTest(status=status):
+                self.waits.clear()
+                item = self.job()
+                outcome, methods, ledger = self.run_session(item, [fixtures.throttle(status), self.accepted(), self.completed()])
+                self.assertEqual((outcome['kind'], item.status, item.task_id), ('succeeded', 'succeeded', 'turn-one'))
+                self.assertEqual(methods, ['POST', 'POST', 'GET'])
+                self.assertEqual(ledger[item.id], 'SUBMITTING')
+                self.assertEqual(self.waits, [2200])
+
+    def test_four_busy_creates_exhaust_three_retries_and_keep_the_unbilled_busy_failure(self):
+        item = self.job()
+        outcome, methods, _ = self.run_session(item, [fixtures.throttle(429) for _ in range(4)])
+        self.assertEqual((outcome['kind'], methods), ('failed', ['POST'] * 4))
+        self.assertEqual(self.waits, [2200, 5500, 13200])
+        self.assertEqual(generation_item(item)['error'], failure_copy.BUSY + ' Provider code: RESOURCE_EXHAUSTED.')
+        self.assertNotIn('may still have been accepted', item.error)
+        (record,) = item.provider_responses
+        self.assertEqual((record['httpStatus'], record['unbilled']), (429, True))
+
+    def test_billed_or_unknown_create_answers_are_never_retried(self):
+        answers = {'200 without receipt': HttpResult(200, b'{}'),
+                   **{str(status): fixtures.throttle(status) for status in (400, 500, 504)}}
+        for name, answer in answers.items():
+            with self.subTest(answer=name):
+                self.waits.clear()
+                item = self.job()
+                outcome, methods, _ = self.run_session(item, [answer, self.accepted(), self.completed()])
+                self.assertEqual((outcome['kind'], methods, self.waits), ('failed', ['POST'], []))
+                self.assertFalse(any(record.get('unbilled') for record in item.provider_responses or []))
+
+
 class GuardTicketTests(TransactionTestCase):
     """Only a recorded unbilled answer to the POST in flight permits one more POST in the same claim."""
     def post(self, item):
