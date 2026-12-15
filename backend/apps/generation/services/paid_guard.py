@@ -1,4 +1,4 @@
-"""Paid-generation reservation and single-submit guard, with proven-unbilled NB3 retries.
+"""Paid-generation reservation and single-submit guard, with Nano Banana 3's in-claim unbilled busy retries.
 
 Ported from the production launcher overlay. The database schema it calls
 (``goal4_preview_paid_budget``: ``reserve``/``transition``/``registered`` plus
@@ -240,21 +240,18 @@ def persist_audio(create,fields):
 def claim_attempt(item,contract):
  from django.db import connection
  require(connection.get_autocommit(),'Paid one-shot transition must commit before provider I/O')
- from . import gemini_retry
- if gemini_retry.applies(item) and gemini_retry.guarded_retry(item,contract):return True
  with connection.cursor() as cursor:cursor.execute('SELECT goal4_preview_paid_budget.transition(%s,%s,%s,%s)',[item.id,fingerprint(contract),'RESERVED','ATTEMPTING'])
- return False
 def execute(run,item,**kwargs):
- """executor.execute_admitted: initial reservation claim or a durable unbilled NB3 retry ticket."""
+ """executor.execute_admitted: one RESERVED->ATTEMPTING claim, then provider POSTs only inside it."""
  contract=execution_contract(item);quote=quote_for(contract,configured())
  if getattr(item,'task_id',None):
   # A row holding an accepted task (a Kling image whose poll or download was interrupted) only resumes polling:
   # its one claim was spent on that task, so it runs with no claim and every POST is refused.
   require(not getattr(STATE,'active',None),'Nested paid execution denied')
   return run(item,**kwargs)
- retry=claim_attempt(item,contract)
+ claim_attempt(item,contract)
  require(not getattr(STATE,'active',None),'Nested paid execution denied')
- STATE.active={'id':item.id,'contract':contract,'quote':quote,'unbilled_retry':retry}
+ STATE.active={'id':item.id,'contract':contract,'quote':quote}
  try:return run(item,**kwargs)
  finally:STATE.active=None
 def submit_upscale(run,item,**kwargs):
@@ -314,12 +311,24 @@ def check_request(transport,method,url,body):
    require(type(value) in (int,float) and 0<=value<=maximum,'Missing or excessive priced token/output bound')
   require(connection.get_autocommit(),'Paid submit claim must be durable')
   if active.pop('unbilled_retry',False):
-   from .gemini_retry import STATE as retry_state
-   attempt=getattr(retry_state,'attempt',None)
-   require(attempt is not None and attempt.generation_id==active['id'] and attempt.state=='submitting',
-           'Durable NB3 POST fence required')
-   return
+   active['posted']=True;return
   with connection.cursor() as cursor:cursor.execute('SELECT goal4_preview_paid_budget.transition(%s,%s,%s,%s)',[active['id'],fingerprint(active['contract']),'ATTEMPTING','SUBMITTING'])
+  active['posted']=True
+def unbilled_answer(record):
+ """gemini.generate_image: the active Nano Banana 3 POST was answered with an unbilled 429/503, which permits one more
+ POST in the same claim. A billed, missing or unknown answer never reaches here, so the claim stays spent."""
+ if not enabled():return True
+ from apps.generation.model_registry import model_definition
+ from apps.generation.providers import gemini
+ active=getattr(STATE,'active',None)
+ if (not active or not active.get('posted') or active['contract']['kind']!='image' or
+     (model_definition(active['contract']['model']) or {}).get('providerModelId') not in gemini.BUSY_RETRY_MODELS or
+     active.get('unbilled_retries',0)>=len(gemini.BUSY_RETRY_BACKOFF_MS) or
+     not (isinstance(record,dict) and record.get('provider')=='gemini' and record.get('phase')=='create' and
+          record.get('httpStatus') in gemini.UNPROCESSED_STATUSES and record.get('unbilled') is True)):
+  return False
+ active.update(posted=False,unbilled_retry=True,unbilled_retries=active.get('unbilled_retries',0)+1)
+ return True
 CANCEL_ENDPOINTS={'DELETE':('byteplus','https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks/','')}
 def vision_task(url,body,action):
  """The task id of an exact OmniHuman Vision request for ``action`` (a {req_key, task_id} body only), else None."""

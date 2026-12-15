@@ -1,11 +1,12 @@
-"""Gemini image payload and request; NB3 unbilled retries use the worker's delayed queue."""
+"""Gemini image payload and request; only Nano Banana 3 retries an unbilled busy answer in place, briefly."""
 import json
-import math
 import os
+import random
 import re
+import time
 from apps.generation.model_registry import model_definition, capability
 from apps.generation import provider_errors
-from apps.generation.services.deadline import Cancellation, QUEUE_EXECUTION_DEADLINE_MS
+from apps.generation.services.deadline import Cancellation, QUEUE_EXECUTION_DEADLINE_MS, QueueExecutionDeadlineError
 from apps.integrations import google_genai
 from apps.integrations.transport import HttpTransport, ProviderError
 
@@ -89,7 +90,7 @@ def build_parts(assembled, display=None, *, mask_edit=None, task=None, layers=No
     return parts
 
 
-def retry_delay_ms(text, *, maximum_ms=60000):
+def retry_delay_ms(text):
     try:
         details = json.loads(text).get('error', {}).get('details')
         if not isinstance(details, list):
@@ -98,10 +99,7 @@ def retry_delay_ms(text, *, maximum_ms=60000):
             if isinstance(detail.get('@type'), str) and detail['@type'].endswith('RetryInfo'):
                 match = re.fullmatch(r'([0-9.]+)s', str(detail.get('retryDelay', '')))
                 if match:
-                    delay = max(float(match[1]) * 1000, 1000)
-                    if not math.isfinite(delay):
-                        return None
-                    return min(delay, maximum_ms) if maximum_ms is not None else delay
+                    return min(max(float(match[1]) * 1000, 1000), 60000)
     except (ValueError, AttributeError):
         pass
     return None
@@ -157,6 +155,23 @@ def build_payload(input, env=None):
 
 # Rate limit and overload reject the request before any generation, so nothing was billed.
 UNPROCESSED_STATUSES = frozenset({429, 503})
+# Nano Banana 3 has no fixed quota to raise; its busy answers come back within seconds and interleave with successes
+# (investigation 2026-12-14), so it waits and retries in the same paid claim. The wait holds the worker slot,
+# so the whole schedule stays near 20 seconds and inside the job deadline.
+BUSY_RETRY_MODELS = frozenset({'gemini-nano-banana-3'})
+BUSY_RETRY_BACKOFF_MS = (2000, 5000, 12000)
+BUSY_RETRY_JITTER = 0.2
+BUSY_RETRY_BUDGET_MS = 24000
+
+
+def busy_retry_delay_ms(retry, text, waited_ms, signal):
+    """The wait before busy retry number ``retry`` (from 0), or None when no retry fits."""
+    if retry >= len(BUSY_RETRY_BACKOFF_MS) or signal.cancelled.is_set():
+        return None
+    delay = round(max(BUSY_RETRY_BACKOFF_MS[retry] * (1 + random.uniform(0, BUSY_RETRY_JITTER)), retry_delay_ms(text) or 0))
+    if waited_ms + delay > BUSY_RETRY_BUDGET_MS or delay / 1000 >= signal.deadline - time.monotonic():
+        return None
+    return delay
 
 
 def generate_image(input, *, transport=None, env=None, signal=None):
@@ -173,24 +188,29 @@ def generate_image(input, *, transport=None, env=None, signal=None):
         max_response_bytes=256 * 1024 * 1024 if streaming else MAX_RESPONSE_BYTES)
     signal = signal or Cancellation()
     signal.check()
-    from apps.generation.services import gemini_retry
-    if model == 'gemini-nano-banana-3':
-        gemini_retry.submitting()
-    response = transport.request('POST', url,
-        headers={'Content-Type': 'application/json', **credentials}, body=body, signal=signal)
-    if not response.ok:
+    from apps.generation.services import paid_guard
+    retry, waited_ms = 0, 0
+    while True:
+        response = transport.request('POST', url,
+            headers={'Content-Type': 'application/json', **credentials}, body=body, signal=signal)
+        if response.ok:
+            break
         error = ProviderError(f'Gemini image error ({response.status}): {response.text[:400]}', status=response.status,
                               provider_response=provider_errors.capture('gemini', phase='create', status=response.status,
                                                                         body=response.text, headers=response.headers))
-        if response.status in UNPROCESSED_STATUSES:
-            error.may_have_submitted = False
-            error.provider_response['unbilled'] = True
-            error.retry_after_ms = retry_delay_ms(response.text, maximum_ms=None)
-        if model == 'gemini-nano-banana-3':
-            gemini_retry.answered(error.provider_response, response.status)
-        raise error
-    if model == 'gemini-nano-banana-3':
-        gemini_retry.answered(provider_errors.capture('gemini', phase='create', status=response.status), response.status)
+        if response.status not in UNPROCESSED_STATUSES:
+            raise error
+        error.may_have_submitted = False
+        error.provider_response['unbilled'] = True
+        delay = busy_retry_delay_ms(retry, response.text, waited_ms, signal) if model in BUSY_RETRY_MODELS else None
+        # Other models fail now with the busy state; the user retries once the limit clears.
+        if delay is None or not paid_guard.unbilled_answer(error.provider_response):
+            raise error
+        try:
+            signal.wait(delay)
+        except QueueExecutionDeadlineError:
+            raise error
+        retry, waited_ms = retry + 1, waited_ms + delay
     result = response.json()
     if streaming:
         result = merge_stream(result)

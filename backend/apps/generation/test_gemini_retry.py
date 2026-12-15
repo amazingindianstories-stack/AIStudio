@@ -1,19 +1,17 @@
-"""Real executor/transport regression tests for NB3's unbilled-only delayed retry contract."""
+"""Nano Banana 3 retries an unbilled busy answer in place, inside its one paid claim, through the real executor and guard."""
 import base64
 import json
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
 from unittest.mock import Mock, patch
 
-from django.db import connections
 from django.test import TransactionTestCase, override_settings
-from apps.integrations.transport import HttpResult
+from apps.integrations.transport import HttpResult, HttpTransport
 from apps.media.storage import MemoryAdapter, StorageService
 from testsupport.fake_providers import png_bytes, google_error
 from . import test_provider_throttle as fixtures, failure_copy
-from .models import Generation, GeminiImageAttempt
+from .models import Generation
+from .providers import gemini
 from .serialization import generation_item
-from .services import coordinator, executor, gemini_retry, paid_guard
+from .services import admission, executor, paid_guard
 from .services.deadline import Cancellation
 from .services.image_execution import Dependencies, execute_image
 
@@ -24,9 +22,24 @@ def success():
     ]}}]}).encode())
 
 
+def retry_info(status, seconds):
+    body = google_error(status)
+    body['error']['details'] = [{'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': f'{seconds}s'}]
+    return fixtures.throttle(status, body)
+
+
 class RetryTests(TransactionTestCase):
-    def job(self, **values):
-        return fixtures.GeminiThrottleTests.job(self, model='Nano Banana 3', **values)
+    def setUp(self):
+        self.storage = StorageService(MemoryAdapter())
+        self.waits = []
+        waiting = patch.object(Cancellation, 'wait', lambda signal, milliseconds: self.waits.append(milliseconds))
+        jitter = patch('apps.generation.providers.gemini.random.uniform', return_value=0.1)
+        waiting.start(), jitter.start()
+        self.addCleanup(waiting.stop)
+        self.addCleanup(jitter.stop)
+
+    def job(self, model='Nano Banana 3', **values):
+        return fixtures.GeminiThrottleTests.job(self, model=model, **values)
 
     def image(self, item, **kwargs):
         deps = Dependencies()
@@ -35,265 +48,194 @@ class RetryTests(TransactionTestCase):
         deps.assemble = Mock(return_value={'instruction': 'fixture', 'groups': []})
         return execute_image(item, dependencies=deps, **kwargs)
 
-    def setUp(self):
-        self.storage = StorageService(MemoryAdapter())
-
     def run_job(self, item, *, signal=None):
-        return executor.process_generation(item.id, owner='worker', image_execute=self.image,
+        outcome = executor.process_generation(item.id, owner='worker', image_execute=self.image,
             heartbeat=False, env={'GOOGLE_API_KEY': 'fixture'}, signal=signal)
-
-    def next_dispatch(self, item):
         item.refresh_from_db()
-        # Advance the durable clock without actually sleeping or removing due-time checks.
-        with patch('apps.generation.services.gemini_retry.now_ms', return_value=item.next_poll_at), patch(
-                'apps.generation.services.admission.now_ms', return_value=item.next_poll_at), patch(
-                'apps.generation.services.coordinator.now_ms', return_value=item.next_poll_at):
-            return self.run_job(item)
+        return outcome
 
-    def test_four_429_answers_exhaust_three_retries_and_keep_the_busy_copy(self):
-        item, sent = self.job(), []
-        with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, [fixtures.throttle(429) for _ in range(4)]), patch(
-                'apps.generation.services.gemini_retry.random.uniform', return_value=500), patch(
-                'apps.generation.services.gemini_retry.now_ms', return_value=executor.now_ms()):
-            self.assertEqual(self.run_job(item)['kind'], 'retry_scheduled')
-            for _ in range(2):
-                self.assertEqual(self.next_dispatch(item)['kind'], 'retry_scheduled')
-            self.assertEqual(self.next_dispatch(item)['kind'], 'failed')
-        item.refresh_from_db()
+    def guarded(self, item, responses):
+        sent, ledger = [], {item.id: 'RESERVED'}
+        return sent, ledger, fixtures.paid_guarded(ledger, sent, responses)
+
+    def test_busy_then_success_stores_the_image_in_the_same_running_claim(self):
+        for status in (429, 503):
+            with self.subTest(status=status):
+                self.waits.clear()
+                item = self.job()
+                sent, ledger, guard = self.guarded(item, [fixtures.throttle(status), success()])
+                with guard:
+                    outcome = self.run_job(item)
+                self.assertEqual((outcome['kind'], item.status), ('succeeded', 'succeeded'))
+                self.assertTrue(item.url.startswith('/api/media/'))
+                self.assertEqual(len(sent), 2)
+                self.assertEqual(ledger[item.id], 'SUBMITTING')
+                self.assertEqual(self.waits, [2200])
+                self.assertIsNone(item.worker_lease_id)
+
+    def test_four_busy_answers_exhaust_three_retries_and_keep_the_unbilled_busy_failure(self):
+        item = self.job()
+        sent, ledger, guard = self.guarded(item, [fixtures.throttle(429) for _ in range(4)])
+        with guard:
+            self.assertEqual(self.run_job(item)['kind'], 'failed')
         self.assertEqual(len(sent), 4)
-        self.assertEqual(GeminiImageAttempt.objects.filter(generation=item, state='unbilled').count(), 4)
-        attempts = list(GeminiImageAttempt.objects.filter(generation=item).order_by('number'))
-        self.assertEqual([attempt.retry_at - attempt.created_at for attempt in attempts[:3]], [2500, 5500, 12500])
-        self.assertEqual(len(item.provider_responses), 1)
+        self.assertEqual(self.waits, [2200, 5500, 13200])
         self.assertEqual(generation_item(item)['error'], failure_copy.BUSY + ' Provider code: RESOURCE_EXHAUSTED.')
         self.assertNotIn('may still have been accepted', item.error)
-        self.assertIsNone(item.worker_lease_id)
+        (record,) = item.provider_responses
+        self.assertEqual((record['httpStatus'], record['unbilled']), (429, True))
+        waiting = self.job()
+        self.assertEqual(admission.snapshot(waiting, now=executor.now_ms(), best_of=1)['window_rows'], 0)
 
-    def test_503_then_success_is_also_retryable(self):
-        item, sent = self.job(), []
-        with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, [fixtures.throttle(503), success()]):
-            self.assertEqual(self.run_job(item)['kind'], 'retry_scheduled')
-            self.assertEqual(self.next_dispatch(item)['kind'], 'succeeded')
+    def test_billed_or_unknown_answers_are_never_retried(self):
+        answers = {'empty 200': HttpResult(200, b'{"candidates": []}'),
+                   **{str(status): fixtures.throttle(status) for status in (400, 403, 408, 500, 504)}}
+        for name, answer in answers.items():
+            with self.subTest(answer=name):
+                self.waits.clear()
+                item = self.job()
+                sent, _, guard = self.guarded(item, [answer, success()])
+                with guard:
+                    self.assertEqual(self.run_job(item)['kind'], 'failed')
+                self.assertEqual(len(sent), 1)
+                self.assertEqual(self.waits, [])
+                self.assertNotIn('unbilled', item.provider_responses[0])
+
+    def test_busy_then_billed_failure_reports_the_billed_outcome(self):
+        item = self.job()
+        sent, _, guard = self.guarded(item, [fixtures.throttle(429), fixtures.throttle(500)])
+        with guard:
+            self.assertEqual(self.run_job(item)['kind'], 'failed')
         self.assertEqual(len(sent), 2)
+        self.assertEqual(item.provider_responses[0]['httpStatus'], 500)
+        self.assertFalse(any(record.get('unbilled') for record in item.provider_responses))
+        waiting = self.job()
+        self.assertEqual(admission.snapshot(waiting, now=executor.now_ms(), best_of=1)['window_rows'], 1)
+
+    def test_lost_answer_is_unknown_and_never_retried(self):
+        item = self.job()
+        with fixtures.paid_guarded({item.id: 'RESERVED'}, [], []), patch.object(
+                HttpTransport, '_send', side_effect=[fixtures.throttle(429), TimeoutError('fixture timeout'), success()]) as network:
+            self.assertEqual(self.run_job(item)['kind'], 'failed')
+        self.assertEqual(network.call_count, 2)
+        self.assertIn('may still have been accepted', item.error)
+
+    def test_retryinfo_is_a_minimum_delay_and_a_longer_one_ends_the_retries(self):
+        item = self.job()
+        sent, _, guard = self.guarded(item, [retry_info(429, 9), success()])
+        with guard:
+            self.assertEqual(self.run_job(item)['kind'], 'succeeded')
+        self.assertEqual((len(sent), self.waits), (2, [9000]))
+        self.waits.clear()
+        item = self.job()
+        sent, _, guard = self.guarded(item, [retry_info(429, 30), success()])
+        with guard:
+            self.assertEqual(self.run_job(item)['kind'], 'failed')
+        self.assertEqual((len(sent), self.waits), (1, []))
+        self.assertIn('busy', generation_item(item)['error'])
+
+    def test_a_retry_that_does_not_fit_the_job_deadline_is_not_attempted(self):
+        item = self.job()
+        sent, _, guard = self.guarded(item, [fixtures.throttle(429), success()])
+        with guard:
+            self.assertEqual(self.run_job(item, signal=Cancellation(2000))['kind'], 'failed')
+        self.assertEqual((len(sent), self.waits), (1, []))
+        self.assertIn('busy', generation_item(item)['error'])
+
+    def test_a_stop_during_the_wait_ends_with_the_unbilled_busy_failure(self):
+        item = self.job()
+        signal = Cancellation()
+        def stopped(milliseconds):
+            signal.cancelled.set()
+            signal.check()
+        sent, _, guard = self.guarded(item, [fixtures.throttle(429), success()])
+        with guard, patch.object(signal, 'wait', stopped):
+            self.assertEqual(self.run_job(item, signal=signal)['kind'], 'failed')
+        self.assertEqual(len(sent), 1)
+        self.assertNotIn('may still have been accepted', item.error)
+        self.assertTrue(item.provider_responses[0]['unbilled'])
+
+    def test_other_gemini_models_still_fail_fast(self):
+        item = self.job(model='Nano Banana Pro')
+        sent, _, guard = self.guarded(item, [fixtures.throttle(429), success()])
+        with guard:
+            self.assertEqual(self.run_job(item)['kind'], 'failed')
+        self.assertEqual((len(sent), self.waits), (1, []))
 
     def test_mask_edit_retries_the_same_payload_and_saves_the_success(self):
-        from apps.integrations.transport import HttpTransport
         self.storage.primary.put('references/base.png', png_bytes(), 'image/png', 'private')
         self.storage.primary.put('references/mask.png', png_bytes(), 'image/png', 'private')
         item = self.job(submission_input={'maskEdit': {
             'baseImage': '/api/media/references/base.png', 'mask': '/api/media/references/mask.png'}})
         with fixtures.paid_guarded({item.id: 'RESERVED'}, [], []), patch.object(HttpTransport, '_send',
                 side_effect=[fixtures.throttle(429), success()]) as network:
-            self.assertEqual(self.run_job(item)['kind'], 'retry_scheduled')
-            self.assertEqual(self.next_dispatch(item)['kind'], 'succeeded')
+            self.assertEqual(self.run_job(item)['kind'], 'succeeded')
         bodies = [call.kwargs['body'] for call in network.call_args_list]
         self.assertEqual(bodies[0], bodies[1])
         self.assertEqual([part['imageMetadata']['referenceType'] for part in bodies[0]['contents'][0]['parts'][:2]],
                          ['BASE_IMAGE', 'MASK'])
 
-    def test_busy_then_billed_or_unknown_failure_counts_in_the_spend_window(self):
-        from .services import admission
-        for answer in (HttpResult(200, b'{"candidates": []}'), fixtures.throttle(500)):
-            with self.subTest(status=answer.status):
-                Generation.objects.all().delete()
-                item, sent = self.job(), []
-                with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, [fixtures.throttle(429), answer]):
-                    self.assertEqual(self.run_job(item)['kind'], 'retry_scheduled')
-                    self.assertEqual(self.next_dispatch(item)['kind'], 'failed')
-                item.refresh_from_db()
-                self.assertNotIn('unbilled', item.provider_responses[0])
-                waiting = self.job()
-                self.assertEqual(admission.snapshot(waiting, now=executor.now_ms(), best_of=1)['window_rows'], 1)
-
-    def test_nonretryable_provider_answers_and_billed_empty_200_are_never_retried(self):
-        for status in (200, 400, 403, 408, 500, 504):
-            with self.subTest(status=status):
-                item, sent = self.job(), []
-                answer = HttpResult(200, b'{"candidates": []}') if status == 200 else fixtures.throttle(status)
-                with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, [answer, success()]):
-                    self.assertEqual(self.run_job(item)['kind'], 'failed')
-                    self.assertEqual(self.run_job(item)['kind'], 'unclaimed')
-                self.assertEqual(len(sent), 1)
-                self.assertEqual(GeminiImageAttempt.objects.get(generation=item).state, 'answered')
-                if status == 200:
-                    item.refresh_from_db()
-                    self.assertEqual(item.provider_responses[0]['code'], 'NO_CANDIDATES')
-
-    def test_timeout_has_an_unknown_outcome_and_never_authorizes_a_retry(self):
-        from apps.integrations.transport import HttpTransport
-        item, sent = self.job(), []
-        with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, []), patch.object(
-                HttpTransport, '_send', side_effect=TimeoutError('fixture timeout')) as network:
-            self.assertEqual(self.run_job(item)['kind'], 'failed')
-            self.assertEqual(self.run_job(item)['kind'], 'unclaimed')
-        self.assertEqual(network.call_count, 1)
-        attempt = GeminiImageAttempt.objects.get(generation=item)
-        self.assertEqual(attempt.state, 'unknown')
-        self.assertIsNone(attempt.retry_at)
-
-    def test_retryinfo_is_a_minimum_delay_even_above_the_old_sixty_second_parser_cap(self):
-        item, sent = self.job(), []
-        body = google_error(429)
-        body['error']['details'] = [{'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '120s'}]
-        with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, [fixtures.throttle(429, body)]):
-            started = executor.now_ms()
-            self.assertEqual(self.run_job(item)['kind'], 'retry_scheduled')
-        item.refresh_from_db()
-        self.assertGreaterEqual(item.next_poll_at - started, 120000)
-        self.assertEqual(coordinator.select_due_generations(now=item.next_poll_at - 1), [])
-        self.assertEqual([job.id for job in coordinator.select_due_generations(now=item.next_poll_at)], [item.id])
-
-    def test_retry_that_does_not_fit_deadline_keeps_busy_failure_without_sleeping(self):
-        item, sent = self.job(), []
-        with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, [fixtures.throttle(429)]), patch.object(
-                Cancellation, 'wait', side_effect=AssertionError('a worker must not sleep')):
-            self.assertEqual(self.run_job(item, signal=Cancellation(1000))['kind'], 'failed')
-        item.refresh_from_db()
-        self.assertIn('busy', generation_item(item)['error'])
-        self.assertEqual(len(sent), 1)
-
-    def test_job_deadline_survives_dispatch_and_expired_retry_does_not_post(self):
-        item, sent = self.job(), []
-        with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, [fixtures.throttle(429), success()]):
-            self.assertEqual(self.run_job(item)['kind'], 'retry_scheduled')
-            attempt = GeminiImageAttempt.objects.get(generation=item)
-            GeminiImageAttempt.objects.filter(pk=attempt.id).update(deadline_at=executor.now_ms() - 1)
-            Generation.objects.filter(pk=item.id).update(next_poll_at=0)
-            self.assertEqual(self.run_job(item)['kind'], 'failed')
-        self.assertEqual(len(sent), 1)
-        item.refresh_from_db()
-        self.assertIn('busy', generation_item(item)['error'])
-
-    def test_retry_keeps_the_initial_deadline_and_records_both_answers(self):
-        item, sent = self.job(), []
-        with fixtures.paid_guarded({item.id: 'RESERVED'}, sent, [fixtures.throttle(429), success()]):
-            self.run_job(item)
-            self.next_dispatch(item)
-        attempts = list(GeminiImageAttempt.objects.filter(generation=item).order_by('number'))
-        self.assertEqual([attempt.state for attempt in attempts], ['unbilled', 'answered'])
-        self.assertEqual(attempts[0].deadline_at, attempts[1].deadline_at)
-        self.assertEqual([attempt.response['httpStatus'] for attempt in attempts], [429, 200])
-        item.refresh_from_db()
-        self.assertEqual([record['httpStatus'] for record in item.provider_responses], [200])
-
-    def test_atomic_post_fence_refuses_a_concurrent_second_post(self):
-        from apps.generation import provider_errors
-        from apps.integrations.transport import HttpTransport, ProviderError
-        from .providers import gemini
-        item = self.job(status='running', worker_lease_id='worker', worker_lease_until=executor.now_ms() + 60000)
-        first = gemini_retry.begin(item, 'worker', Cancellation())
-        with gemini_retry.execution(first):
-            gemini_retry.submitting()
-            gemini_retry.answered(provider_errors.capture('gemini', phase='create', status=429, unbilled=True), 429)
-            due = gemini_retry.schedule(first, ProviderError('busy'), Cancellation())
-        with patch('apps.generation.services.gemini_retry.now_ms', return_value=due):
-            attempt = gemini_retry.begin(item, 'worker', Cancellation())
-        barrier = Barrier(2)
-        def send(item):
-            barrier.wait(timeout=5)
-            return gemini.generate_image({'modelDisplay': item.model, 'assembled': {'instruction': 'fixture', 'groups': []}},
-                                         env={'GOOGLE_API_KEY': 'fixture'})
-        def post():
-            try:
-                with gemini_retry.execution(attempt):
-                    try:
-                        paid_guard.execute(send, item)
-                        return 'allowed'
-                    except ValueError:
-                        return 'refused'
-            finally:
-                paid_guard.STATE.active = None
-                connections.close_all()
-        with override_settings(VEEVEE_PAID_GUARD=fixtures.UNLIMITED), patch.object(
-                HttpTransport, '_send', return_value=success()) as network, ThreadPoolExecutor(max_workers=2) as pool:
-            self.assertEqual(sorted(pool.map(lambda _: post(), range(2))), ['allowed', 'refused'])
-        self.assertEqual(network.call_count, 1)
-        self.assertEqual(GeminiImageAttempt.objects.get(pk=attempt.id).state, 'answered')
-
-    def test_recorded_unbilled_proof_is_required_to_claim_another_attempt(self):
-        for state in ('claimed', 'submitting', 'answered', 'unknown', 'unbilled'):
-            with self.subTest(state=state):
-                item = self.job(status='running', worker_lease_id='worker', worker_lease_until=executor.now_ms() + 60000)
-                attempt = gemini_retry.begin(item, 'worker', Cancellation())
-                GeminiImageAttempt.objects.filter(pk=attempt.id).update(state=state)
-                with self.assertRaisesRegex(ValueError, 'no proven unbilled'):
-                    gemini_retry.begin(item, 'worker', Cancellation())
-
     def test_unbilled_retries_also_work_when_the_optional_paid_guard_is_disabled(self):
-        from django.test import override_settings
-        from apps.integrations.transport import HttpTransport
         item = self.job()
         with override_settings(VEEVEE_PAID_GUARD=None), patch.object(HttpTransport, '_send',
                 side_effect=[fixtures.throttle(429), success()]) as network:
-            self.assertEqual(self.run_job(item)['kind'], 'retry_scheduled')
-            self.assertEqual(self.next_dispatch(item)['kind'], 'succeeded')
+            self.assertEqual(self.run_job(item)['kind'], 'succeeded')
         self.assertEqual(network.call_count, 2)
 
-    def test_delayed_nb3_rows_do_not_reserve_admission_slots_ahead_of_ready_work(self):
-        from uuid import uuid4
-        from .services import admission
-        actor, now = uuid4(), executor.now_ms()
-        for _ in range(10):
-            self.job(user_id=actor, next_poll_at=now + 60000, created_at=now - 1000)
-        ready = fixtures.GeminiThrottleTests.job(self, model='Nano Banana Pro', user_id=actor)
-        current = admission.snapshot(ready, now=now, best_of=1)
-        self.assertEqual(current['older'], 0)
-        self.assertTrue(current['user_eligible'])
-        self.assertIsNotNone(admission.admit_job(ready.id, now=now))
 
+class GuardTicketTests(TransactionTestCase):
+    """Only a recorded unbilled answer to the POST in flight permits one more POST in the same claim."""
+    def post(self, item):
+        from urllib.parse import urlparse
+        url = gemini.endpoint(item.model)
+        return HttpTransport(allowed_hosts=[urlparse(url).hostname]).request('POST', url, body={'contents': []})
 
-class MigrationTests(TransactionTestCase):
-    def test_upgrade_preserves_old_jobs_and_adds_the_attempt_journal_and_policy(self):
-        from django.db import connection
-        from django.db.migrations.executor import MigrationExecutor
-        from uuid import uuid4
-        migration = MigrationExecutor(connection)
-        final = migration.loader.graph.leaf_nodes()
-        previous = [node for node in final if node[0] != 'generation'] + [('generation', '0016_generation_price_credit')]
-        identifier = uuid4()
-        try:
-            migration.migrate(previous)
-            old = migration.loader.project_state(previous).apps.get_model('generation', 'Generation')
-            old.objects.create(id=identifier, kind='image', status='queued', prompt='fixture', model='Nano Banana 3',
-                aspect_ratio='1:1', cost_cents=8, created_at=1, updated_at=2)
-            before = old.objects.filter(pk=identifier).values().get()
-            migration = MigrationExecutor(connection)
-            self.assertEqual([(entry.app_label, entry.name) for entry, _ in migration.migration_plan(final)],
-                             [('generation', '0017_gemini_image_attempt')])
-            migration.migrate(final)
-            self.assertEqual(Generation.objects.filter(pk=identifier).values().get(), before)
-            self.assertEqual(GeminiImageAttempt.objects.count(), 0)
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT relrowsecurity FROM pg_class WHERE oid='gemini_image_attempts'::regclass")
-                self.assertTrue(cursor.fetchone()[0])
-                cursor.execute("SELECT policyname FROM pg_policies WHERE tablename='gemini_image_attempts'")
-                self.assertEqual(cursor.fetchall(), [('gemini_attempt_generation_access',)])
-        finally:
-            MigrationExecutor(connection).migrate(final)
+    def busy(self, **values):
+        from apps.generation import provider_errors
+        record = provider_errors.capture('gemini', phase='create', status=429)
+        return {**record, 'unbilled': True, **values}
 
-    def test_runtime_grants_allow_worker_fences_but_do_not_give_the_api_retry_authority(self):
-        from django.db import connection
-        from django.db.migrations.executor import MigrationExecutor
-        migration = MigrationExecutor(connection)
-        final = migration.loader.graph.leaf_nodes()
-        previous = [node for node in final if node[0] != 'generation'] + [('generation', '0016_generation_price_credit')]
-        roles = ['goal4_green_preview_worker', 'goal4_green_preview_api', 'goal4_green_history_writer']
-        created = []
-        try:
-            migration.migrate(previous)
-            with connection.cursor() as cursor:
-                for role in roles:
-                    cursor.execute(f'CREATE ROLE {role} NOLOGIN')
-                    created.append(role)
-            MigrationExecutor(connection).migrate(final)
-            with connection.cursor() as cursor:
-                for role, allowed in zip(roles, ({'SELECT', 'INSERT', 'UPDATE', 'DELETE'}, {'SELECT', 'DELETE'}, {'SELECT'})):
-                    for permission in ('SELECT', 'INSERT', 'UPDATE', 'DELETE'):
-                        cursor.execute('SELECT has_table_privilege(%s, %s, %s)', [role, 'gemini_image_attempts', permission])
-                        self.assertEqual(cursor.fetchone()[0], permission in allowed, (role, permission))
-        finally:
-            MigrationExecutor(connection).migrate(final)
-            with connection.cursor() as cursor:
-                for role in created:
-                    cursor.execute(f'DROP OWNED BY {role}')
-                    cursor.execute(f'DROP ROLE {role}')
+    def claimed(self, item, steps):
+        ledger = {item.id: 'RESERVED'}
+        with fixtures.paid_guarded(ledger, [], [fixtures.throttle(429) for _ in range(6)]):
+            return paid_guard.execute(lambda job: steps(job), item), ledger
+
+    def test_a_second_post_while_one_is_in_flight_is_refused(self):
+        item = fixtures.GeminiThrottleTests.job(self, model='Nano Banana 3')
+        def steps(job):
+            self.post(job)
+            with self.assertRaisesRegex(RuntimeError, 'No paid submission retry'):
+                self.post(job)
+            return 'done'
+        self.assertEqual(self.claimed(item, steps)[0], 'done')
+
+    def test_each_unbilled_answer_permits_exactly_one_more_post_up_to_three(self):
+        item = fixtures.GeminiThrottleTests.job(self, model='Nano Banana 3')
+        def steps(job):
+            self.post(job)
+            for _ in range(3):
+                self.assertTrue(paid_guard.unbilled_answer(self.busy()))
+                self.assertFalse(paid_guard.unbilled_answer(self.busy()), 'one answer, one ticket')
+                self.post(job)
+            self.assertFalse(paid_guard.unbilled_answer(self.busy()))
+            with self.assertRaisesRegex(RuntimeError, 'No paid submission retry'):
+                self.post(job)
+            return 'done'
+        self.assertEqual(self.claimed(item, steps), ('done', {item.id: 'SUBMITTING'}))
+
+    def test_billed_records_other_models_and_unposted_claims_get_no_ticket(self):
+        item = fixtures.GeminiThrottleTests.job(self, model='Nano Banana 3')
+        def steps(job):
+            self.assertFalse(paid_guard.unbilled_answer(self.busy()), 'nothing posted yet')
+            self.post(job)
+            for record in (self.busy(unbilled=False), self.busy(httpStatus=500), self.busy(phase='poll'), None):
+                self.assertFalse(paid_guard.unbilled_answer(record))
+            return 'done'
+        self.claimed(item, steps)
+        other = fixtures.GeminiThrottleTests.job(self, model='Nano Banana Pro')
+        def pro(job):
+            self.post(job)
+            self.assertFalse(paid_guard.unbilled_answer(self.busy()))
+        self.claimed(other, pro)
+        with override_settings(VEEVEE_PAID_GUARD=fixtures.UNLIMITED):
+            self.assertFalse(paid_guard.unbilled_answer(self.busy()), 'no active claim')

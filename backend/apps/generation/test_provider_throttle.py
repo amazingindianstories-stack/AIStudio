@@ -78,36 +78,6 @@ def paid_guarded(ledger, sent, responses):
 
 
 class GeminiThrottleTests(TransactionTestCase):
-    def test_nb3_busy_then_success_releases_the_slot_and_stores_the_image(self):
-        import base64
-        from testsupport.fake_providers import png_bytes
-        row, sent = self.job(model='Nano Banana 3'), []
-        ledger = {row.id: 'RESERVED'}
-        storage = StorageService(MemoryAdapter())
-        deps = ImageDependencies()
-        deps.assets, deps.pricing, deps.storage = [], [], lambda: storage
-        deps.assemble = Mock(return_value={'instruction': 'fixture', 'groups': []})
-        image = lambda job, **kwargs: execute_image(job, dependencies=deps, **kwargs)
-        success = HttpResult(200, json.dumps({'candidates': [{'content': {'parts': [
-            {'inlineData': {'mimeType': 'image/png', 'data': base64.b64encode(png_bytes()).decode()}}
-        ]}}]}).encode())
-        with paid_guarded(ledger, sent, [throttle(429), success]):
-            first = executor.process_generation(row.id, owner='worker', image_execute=image, heartbeat=False,
-                                                env={'GOOGLE_API_KEY': 'fixture'})
-            row.refresh_from_db()
-            self.assertEqual((first['kind'], row.status), ('retry_scheduled', 'queued'))
-            self.assertIsNone(row.worker_lease_id)
-            self.assertGreater(row.next_poll_at, executor.now_ms())
-            self.assertEqual(len(sent), 1)
-            with patch('apps.generation.services.gemini_retry.now_ms', return_value=row.next_poll_at), patch(
-                    'apps.generation.services.admission.now_ms', return_value=row.next_poll_at):
-                second = executor.process_generation(row.id, owner='worker-2', image_execute=image, heartbeat=False,
-                                                     env={'GOOGLE_API_KEY': 'fixture'})
-        row.refresh_from_db()
-        self.assertEqual((second['kind'], row.status), ('succeeded', 'succeeded'))
-        self.assertTrue(row.url.startswith('/api/media/'))
-        self.assertEqual(len(sent), 2)
-
     def job(self, **values):
         return Generation.objects.create(**{'kind': 'image', 'status': 'queued', 'model': 'Nano Banana Pro', 'prompt': 'fixture',
             'aspect_ratio': '1:1', 'created_at': executor.now_ms(), 'updated_at': executor.now_ms(), 'cost_cents': 14,

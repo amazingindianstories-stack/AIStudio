@@ -1,40 +1,32 @@
 # Nano Banana 3 busy retries
 
-Nano Banana 3 image generation and editing retry only complete HTTP 429 and 503
-responses marked unbilled by the Gemini adapter. The default is three retries
-(four total POSTs), with delays of 2, 5 and 12 seconds plus up to one second of
-jitter. A provider RetryInfo delay is a minimum, including delays above one
-minute. A delay that does not fit the original 30-minute execution deadline
-ends with the existing busy failure and public copy.
+Nano Banana 3 image generation and editing retry an HTTP 429 or 503 answer in
+place, because those answers are unbilled and come back within seconds. Other
+Gemini models still fail at once with the busy state.
 
-The executor returns the job to `queued` with `next_poll_at`. It releases its
-lease and worker slot instead of sleeping. Queue admission still applies on
-every dispatch; delayed NB3 rows do not reserve fairness slots ahead of ready
-work. The deadline starts at the first execution, not each retry.
+The Gemini adapter (`backend/apps/generation/providers/gemini.py`) retries up to
+three times, waiting about 2, 5 and 12 seconds with up to 20% jitter. A
+provider RetryInfo delay is a minimum. The waits together stay within 24
+seconds and inside the job's execution deadline; a wait that does not fit
+ends the job with the last busy answer and the existing busy copy. A worker
+stop during a wait ends the same way, because nothing is in flight. The job
+stays `running` and keeps its worker slot while it waits.
 
-`gemini_image_attempts` records every attempt, the original deadline, execution
-contract hash, owning worker, response and next due time. Claiming an attempt
-locks its generation. The POST consumes a durable `claimed` to `submitting`
-fence before network I/O. Another attempt requires the preceding complete,
-recorded unbilled response and its scheduled due time. A missing answer, crash,
-timeout, billed 200 (including an empty image answer), other 4xx or ambiguous
-5xx never authorizes a retry. A failed local persistence step never authorizes
-one either.
+The paid guard (`backend/apps/generation/services/paid_guard.py`) keeps one
+`RESERVED` to `ATTEMPTING` claim per job and one `ATTEMPTING` to `SUBMITTING`
+transition for the first POST. After that, a further POST is allowed only when
+the adapter has recorded a complete, unbilled 429/503 answer to the POST in
+flight, for a Nano Banana 3 job, at most three times. Each recorded answer
+permits exactly one more POST. That ticket lives in the claim's in-memory state:
+a billed 200 (including an empty image answer), another 4xx or 5xx, a timeout,
+a lost answer or a crash never issues one, so the claim stays spent and today's
+billing-unconfirmed handling applies. `generations.provider_responses` records
+the final answer only, so a busy answer cannot hide a later billed outcome from
+failure copy or spend accounting.
 
-The paid guard retains its original reservation and POST transitions for the
-first attempt and all other models. Only a retry ticket backed by this journal
-permits a subsequent NB3 POST. Each ticket can be consumed once; generation
-leases and the atomic POST fence prevent concurrent submissions. The journal
-inherits access through a row-level policy requiring visibility of the parent
-generation. `generations.provider_responses` describes the latest outcome so
-an earlier unbilled answer cannot hide a later billed or unknown outcome from
-failure copy or spend accounting. Full history stays in the attempt journal.
+There is no schema change and no migration, so services can be promoted in any
+order. No provider, pricing, infrastructure or environment changes are needed.
 
-Migration `generation.0017_gemini_image_attempt` is additive and must run through
-the controlled migration release before promoting code that uses it. It does
-not reset or rewrite existing jobs or the paid ledger. Startup accepts migration
-count 107. No provider, pricing, infrastructure or environment changes are needed.
-
-Regression coverage is in `backend/apps/generation/test_gemini_retry.py` and
-`test_provider_throttle.py`, using disposable PostgreSQL and stubbed provider
-responses. These tests prove queue and billing safety, not live provider capacity.
+Regression coverage is in `backend/apps/generation/test_gemini_retry.py`, using
+disposable PostgreSQL and stubbed provider responses. These tests prove the
+retry and billing safety rules, not live provider capacity.
