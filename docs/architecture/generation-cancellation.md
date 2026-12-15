@@ -60,6 +60,15 @@ unreachable provider stays pending for a later pass; a task that started in the
 meantime ends the request as `refused`. The web shows a pending cancel like a
 requested one. Queued work without a task settles at once, as on the web.
 
+A Nano Banana 3 tagged mask edit (`../providers/nano-banana-3.md`) is a chain of
+one job per region, and no provider call is cancelled. Any row of a chain that
+still has queued regions reports `canCancel` (image details label it Stop
+remaining regions). Cancelling it takes the chain's advisory
+lock before any row lock, the same order admission uses. It then marks every
+queued region of the chain cancelled at cost 0 (`cancelled_before_submission`)
+and answers `200`. A running region finishes, and it keeps its output and cost,
+as do completed regions.
+
 A confirmed `cancelled` generation is terminal, excluded from worker claims,
 rendered with the existing failure treatment and included in the Failed filter.
 It remains in history/counts and can be deleted under the usual admin rule.
@@ -96,7 +105,7 @@ Checked 2026-10-25, including persisted historical models.
 | --- | --- | --- | --- | --- |
 | Gemini / Nano Banana Pro | None in [generateContent](https://ai.google.dev/api/generate-content) | None documented | N/A - no supported cancellation | No Cancel |
 | Gemini / Nano Banana 2.1 | None in [generateContent](https://ai.google.dev/api/generate-content) | None documented | N/A - no supported cancellation | No Cancel |
-| Gemini / Nano Banana 3 | Image-session turns: POST `aiplatform.googleapis.com/v1beta1/projects/{project}/locations/global/interactions/{id}/cancel`; single-turn requests: none in [generateContent](https://ai.google.dev/api/generate-content) (checked 2026-12-14) | Session turns: running background interactions; single-turn: none documented, one synchronous request | Session turns: unspecified; retain estimate, mark billing unconfirmed (decision 002) | Session turns: cancelling until the generation worker's poll confirms the terminal state; single-turn: No Cancel |
+| Gemini / Nano Banana 3 | Image-session turns: POST `aiplatform.googleapis.com/v1beta1/projects/{project}/locations/global/interactions/{id}/cancel`; single-turn requests: none in [generateContent](https://ai.google.dev/api/generate-content) (checked 2026-12-14) | Session turns: running background interactions; single-turn: none documented, one synchronous request | Session turns: unspecified; retain estimate, mark billing unconfirmed (decision 002) | Session turns: cancelling until the generation worker's poll confirms the terminal state; single-turn: No Cancel; a tagged mask chain stops its queued regions locally (above) |
 | Gemini / Nano Banana 2 (unoffered) | None in [generateContent](https://ai.google.dev/api/generate-content) | None documented | N/A - no supported cancellation | No Cancel |
 | Seedream / Seedream 5.0 Pro / Seedream 5.5 | None in [image generations](https://docs.byteplus.com/en/docs/modelark/image-generation-api) | None documented | N/A - no supported cancellation | No Cancel |
 | Kling / Kling Image 3.0 | None in [image generation reference](https://kling.ai/document-api/api/image/3-0-omni) | None documented | N/A - no supported cancellation | No Cancel; submitted / processing / succeed / failed lifecycle |
