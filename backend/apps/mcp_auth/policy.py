@@ -4,6 +4,9 @@ Owner decisions (2026-10-28): agent access is an admin opt-in per user and off b
 day, $10 default per token, confirmation for jobs of $1 or more; jobs at or below a per-token auto-approve
 amount (25 cents by default, 0 to 100) submit without a quote. Amounts are estimator cents, the same unit as
 generation cost_cents.
+
+Owner decision (2026-12-15): $3,000 per user per day and $3,000 default per connection; the Agents tab grant
+keeps $10.
 """
 from django.conf import settings
 
