@@ -46,7 +46,7 @@ class BoundedResolver:
                 continue
         guard.check()
         if not succeeded:
-            raise value
+            raise ProviderError('Provider DNS lookup failed.', code='dns_failed', may_have_submitted=False) from value
         return value
 
 
@@ -78,7 +78,7 @@ def connect_socket(connection, guard):
     if last is not None:
         raise ProviderError('Provider connection could not be established.', code='connect_failed',
             may_have_submitted=False) from last
-    raise OSError('Provider DNS returned no usable addresses.')
+    raise ProviderError('Provider DNS returned no usable addresses.', code='dns_failed', may_have_submitted=False)
 
 
 class SocketDeadline:

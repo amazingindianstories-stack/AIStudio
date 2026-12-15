@@ -136,6 +136,7 @@ class RetryTests(TransactionTestCase):
     def test_a_retry_that_provably_never_reached_the_provider_keeps_the_unbilled_busy_failure(self):
         from apps.integrations.transport import ProviderError
         for failure in (ProviderError('Provider DNS deadline exceeded.', code='request_deadline', may_have_submitted=False),
+                        ProviderError('Provider DNS lookup failed.', code='dns_failed', may_have_submitted=False),
                         ProviderError('Provider connection could not be established.', code='connect_failed',
                                       may_have_submitted=False)):
             with self.subTest(code=failure.code):
