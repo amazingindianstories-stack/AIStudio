@@ -24,6 +24,11 @@ VERTEX_NO_SEED = frozenset({'gemini-nano-banana-2.1', 'gemini-nano-banana-3'})
 # alone, though: a live Vertex 2.1 4K 3:4 response (2026-12-05) was 48.6 MB, of which 31.2 MB was the base64 answer image,
 # 14.9 MB its thoughtSignature and 2.5 MB a thought image (see final_image). 128 MB is 2.6 times that photo.
 MAX_RESPONSE_BYTES = 128 * 1024 * 1024
+# Hard mask editing takes a BASE_IMAGE and MASK of at most about 2048x2048 pixels at any aspect ratio. Vertex refused
+# every larger pair with HTTP 400 INVALID_ARGUMENT "Mask image (3136x1344) exceeds the maximum 2K size for masked
+# editing ... up to ~4.19 megapixels total, e.g., 2048x2048 at 1:1 or 2720x1530 at 16:9" (production, 2026-12-14/15:
+# 4K and 8K Nano Banana 3 outputs used as the base).
+MASK_EDIT_MAX_PIXELS = 2048 * 2048
 
 
 def definition(display=None):
@@ -103,6 +108,50 @@ def retry_delay_ms(text):
     except (ValueError, AttributeError):
         pass
     return None
+
+
+def fit_mask_edit(base, mask):
+    """The BASE_IMAGE and MASK to send, as ``{'mimeType', 'data'}`` pairs, within MASK_EDIT_MAX_PIXELS.
+
+    A base within the limit is sent as stored, with its mask, when the mask has the same size. A larger base is scaled
+    down, keeping its aspect ratio, and re-encoded as PNG; the mask is scaled to the same size and made binary again. A
+    mask of a different size is likewise scaled to the base. Only the request changes; stored originals stay untouched.
+    """
+    import base64
+    import io
+    import math
+    from PIL import Image, ImageOps
+
+    def decode(media):
+        image = Image.open(io.BytesIO(base64.b64decode(media['data'], validate=True)))
+        image.load()
+        return image
+
+    def encode(image):
+        buffer = io.BytesIO()
+        image.save(buffer, format='PNG')
+        return {'mimeType': 'image/png', 'data': base64.b64encode(buffer.getvalue()).decode()}
+
+    raw = decode(base)
+    # exif_transpose always returns a copy, so whether the base needs turning is read from its Orientation tag.
+    rotated = raw.getexif().get(0x0112, 1) not in (None, 1)
+    oriented = ImageOps.exif_transpose(raw) if rotated else raw
+    width, height = oriented.size
+    size = (width, height)
+    if width * height > MASK_EDIT_MAX_PIXELS:
+        scale = math.sqrt(MASK_EDIT_MAX_PIXELS / (width * height))
+        size = (max(1, math.floor(width * scale)), max(1, math.floor(height * scale)))
+    painted = decode(mask)
+    if size == raw.size and not rotated and painted.size == size:
+        return base, mask
+    if size != oriented.size or rotated:
+        if oriented.mode not in ('RGB', 'RGBA'):
+            oriented = oriented.convert('RGBA' if 'A' in oriented.getbands() or 'transparency' in oriented.info else 'RGB')
+        base = encode(oriented.resize(size, Image.Resampling.LANCZOS) if size != oriented.size else oriented)
+    if painted.size != size:
+        luminance = painted.convert('L').resize(size, Image.Resampling.BILINEAR)
+        mask = encode(luminance.point(lambda value: 255 if value > 127 else 0).convert('RGB'))
+    return base, mask
 
 
 def build_payload(input, env=None):

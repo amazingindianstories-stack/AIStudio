@@ -736,7 +736,7 @@ function ImageMaskSettings({ s, closeSettings }) {
       </div>
       {s.imageMask && (
         <p className="mt-1 text-[11px] text-white/60">
-          {s.imageMask.regions ? s.imageMask.regions.map((region) => region.tag).join(" → ") + ". One paid edit per region, applied in order." : "Hard binary mask attached; output matches base image dimensions."}
+          {s.imageMask.regions ? s.imageMask.regions.map((region) => region.tag).join(" → ") + ". One paid edit per region, applied in order." : "Hard binary mask attached; output matches the base image, scaled down to 4.2 megapixels if larger."}
         </p>
       )}
     </div>

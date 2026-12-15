@@ -20,3 +20,11 @@ class ToolSchemaTests(SimpleTestCase):
         self.assertEqual(layers['type'], 'object')
         self.assertIn('maxImages', layers['properties'])
         self.assertIn('layerDecomposition', layers['description'])
+
+    def test_image_mask_inputs_are_advertised_with_the_masked_editing_size(self):
+        properties = REGISTRY['generate_image'].schema()['properties']
+        for name in ('baseImageId', 'maskImageId'):
+            self.assertEqual(properties[name]['type'], 'string')
+            self.assertIn('pattern', properties[name])
+        self.assertIn('maskEditing', properties['baseImageId']['description'])
+        self.assertIn('4,194,304 pixels', properties['baseImageId']['description'])

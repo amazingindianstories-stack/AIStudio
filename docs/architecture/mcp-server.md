@@ -121,7 +121,7 @@ that return URLs say when links expire and to call `get_download_links` again.
 Image inputs advertise registry `maskEditing`, `svgLayering`, per-model `layerDecomposition` limits and
 `inputs.layers`, plus `imageSizes`, `imageQuality` and `imageBackground` where supported. `generate_image` maps
 `imageQuality` and `imageBackground` to the shared image request; `layers` accepts `maxImages` and
-`textRecognition`. Mask editing uses `baseImageId` and `maskImageId` and preserves base dimensions; it cannot
+`textRecognition`. Mask editing uses `baseImageId` and `maskImageId` and keeps the base dimensions up to 4194304 pixels (2048x2048 at 1:1); a larger base and its mask are scaled down to that pixel count at the base aspect ratio; it cannot
 combine with layers or `task`. SVG layering uses `task: "SVG_LAYERING"`. Direct upscale uses `upscale_media`
 with the image model id and `params.resolution`, through the standard quote/admission/idempotency path.
 Other Nano Banana 3 output controls go in `imageGenerationOptions`, whose enums come from the registry

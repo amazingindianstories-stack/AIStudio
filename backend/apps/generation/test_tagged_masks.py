@@ -3,7 +3,7 @@ import base64
 import io
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.test import TransactionTestCase, override_settings
 from PIL import Image
@@ -24,9 +24,9 @@ SIZE = (512, 512)
 MODEL = 'Nano Banana 3'
 
 
-def base_png():
+def base_png(size=SIZE):
     output = io.BytesIO()
-    Image.new('RGB', SIZE, (60, 80, 110)).save(output, format='PNG')
+    Image.new('RGB', size, (60, 80, 110)).save(output, format='PNG')
     return output.getvalue()
 
 
@@ -139,6 +139,33 @@ class TaggedMaskEnqueueTests(TransactionTestCase):
         self.assertRefused(both, 'either')
         self.assertRefused({**mask_body([region('Shirt')]), 'imageTask': 'SVG_LAYERING'}, 'cannot be combined')
         self.assertRefused({**mask_body([region('Shirt')]), 'imageBackground': 'transparent'}, 'opaque PNG')
+
+    def test_a_base_above_the_masked_editing_limit_is_admitted_and_a_tiny_one_refused(self):
+        # Production users masked 4K Nano Banana 3 outputs (3136x1344); the worker scales such pairs to the provider limit.
+        self.cookie()
+        large = (3136, 1344)
+        body = {'model': MODEL, 'prompt': 'Recolour the scene', 'imageMask': {'baseImage': data_url(base_png(large)),
+                'regions': [region('Shirt', mask=data_url(mask_png(size=large)))]}}
+        response = self.post('image', body)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(Generation.objects.count(), 1)
+        tiny = (256, 256)
+        self.assertRefused({'model': MODEL, 'prompt': 'x', 'imageMask': {'baseImage': data_url(base_png(tiny)),
+                            'regions': [region('Shirt', mask=data_url(mask_png(box=(0, 0, 64, 64), size=tiny)))]}}, '0.26 MP')
+
+    def test_an_oversized_declared_mask_is_refused_before_it_is_decoded(self):
+        self.cookie()
+        output = io.BytesIO()
+        Image.new('1', (8193, 8193)).save(output, format='PNG')
+        oversized = region('Shirt', mask=data_url(output.getvalue()))
+        from PIL import ImageFile
+        decoded, load = [], ImageFile.ImageFile.load
+        def record(image):
+            decoded.append(image.size)
+            return load(image)
+        with patch.object(ImageFile.ImageFile, 'load', record):
+            self.assertRefused(mask_body([oversized]), '67.1 MP')
+        self.assertNotIn((8193, 8193), decoded)
 
     def test_mask_images_must_be_binary_png_matching_the_base(self):
         self.cookie()
@@ -308,14 +335,16 @@ class TaggedMaskExecutionTests(TransactionTestCase):
         deps.gemini_generate = Mock(return_value={'mimeType': 'image/png', 'base64': base64.b64encode(png()).decode()})
         deps.now = lambda: 1
         deps.random_seed = lambda: 1
-        read = Mock(side_effect=lambda ref, **_: {'mimeType': 'image/png', 'data': ref})
+        stored = {'uploads/base.png': base64.b64encode(base_png()).decode(), 'uploads/mask.png': base64.b64encode(mask_png()).decode()}
+        read = Mock(side_effect=lambda ref, **_: {'mimeType': 'image/png', 'data': stored[ref]})
         storage.read_as_base64 = read
         first = SimpleNamespace(id='a', model=MODEL, prompt='p', aspect_ratio='1:1', resolution='1K', reference_images=[], seed=1,
             draft_task_id=None, cost_cents=4, cost_basis='estimated', project_id=None, user_id=None, task_id=None, created_at=1,
             submitted_at=None, submission_input={'maskEdit': {'baseImage': 'uploads/base.png', 'mask': 'uploads/mask.png'}})
         execute_image(first, signal=Signal(), dependencies=deps, env={})
         payload = deps.gemini_generate.call_args.args[0]
-        self.assertEqual(payload['maskEdit'], {'baseImage': {'mimeType': 'image/png', 'data': 'uploads/base.png'},
-                                               'mask': {'mimeType': 'image/png', 'data': 'uploads/mask.png'}})
+        # Within the masked-editing limit, the stored bytes are sent unchanged.
+        self.assertEqual(payload['maskEdit'], {'baseImage': {'mimeType': 'image/png', 'data': stored['uploads/base.png']},
+                                               'mask': {'mimeType': 'image/png', 'data': stored['uploads/mask.png']}})
         self.assertEqual(deps.gemini_generate.call_count, 1)
         self.assertEqual(json.dumps(sorted(payload['maskEdit'])), '["baseImage", "mask"]')

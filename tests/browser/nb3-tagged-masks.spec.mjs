@@ -313,7 +313,7 @@ test('A single untagged mask keeps the legacy one-edit contract', async ({ page,
   await paint(page, editor, 0.3, 0.7);
   await editor.getByRole('button', { name: 'Apply mask', exact: true }).click();
   await page.getByRole('button', { name: 'Generation settings', exact: true }).click();
-  await expect(page.getByText('Hard binary mask attached; output matches base image dimensions.')).toBeVisible();
+  await expect(page.getByText('Hard binary mask attached; output matches the base image, scaled down to 4.2 megapixels if larger.')).toBeVisible();
   await page.getByRole('button', { name: 'Generation settings', exact: true }).click();
   await page.locator('textarea').first().fill(`Plain mask ${randomUUID().slice(0, 8)}`);
   const before = (await fakeImageRequests()).length;

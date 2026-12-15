@@ -67,9 +67,9 @@ class ProtocolTests(McpCase):
             self.assertEqual(account['user'], {'id': str(self.user.id), 'name': 'Artist', 'role': 'user'})
             self.assertEqual(account['token']['name'], 'Studio laptop')
             self.assertEqual(account['token']['scopes'], ['veevee.generate', 'veevee.read'])
-            self.assertEqual(account['spend'], {'todayCents': 0, 'dailyCapCents': 2000, 'tokenTodayCents': 0, 'tokenCapCents': 700})
+            self.assertEqual(account['spend'], {'todayCents': 0, 'dailyCapCents': 300000, 'tokenTodayCents': 0, 'tokenCapCents': 700})
             self.assertEqual((account['autoApproveCents'], account['confirmAboveCents'], account['maxActiveJobs']), (10, 100, 4))
-            self.assertTrue(result.content[0].text.startswith('Connected as Artist; agent spending $0.00 of $20.00'))
+            self.assertTrue(result.content[0].text.startswith('Connected as Artist; agent spending $0.00 of $3,000.00'))
 
     def test_tools_list_is_filtered_by_scope_and_admin_role(self):
         with patch.dict(REGISTRY):

@@ -111,7 +111,7 @@ def image_schema():
                                       'maximum': max((v['maxImages'] for v in limits), default=100)},
                          'textRecognition': {'type': 'boolean', 'description': 'Request rich-text OCR on supported text layers (Seedream).'}}),
                    'description': 'Optional raster layer decomposition for models that support layerDecomposition. Per-model limits/defaults in list_models; cannot combine with mask or task.'},
-        'baseImageId': {**UUID, 'description': 'Base image generation or upload id for hard mask editing (requires maskImageId and a model advertising maskEditing). Output keeps base dimensions.'},
+        'baseImageId': {**UUID, 'description': 'Base image generation or upload id for hard mask editing (requires maskImageId and a model advertising maskEditing). Output keeps the base dimensions up to 4,194,304 pixels (2048x2048 at 1:1); a larger base and its mask are scaled down to that pixel count at the base aspect ratio.'},
         'maskImageId': {**UUID, 'description': 'Binary PNG mask generation or upload id for hard mask editing (requires baseImageId).'},
         **LOCATION, **paid.PAID_CONTROLS}, ('prompt',))
 

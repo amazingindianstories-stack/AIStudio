@@ -169,7 +169,7 @@ test('Retry on a legacy single-mask edit keeps its pre-tagging behaviour and doe
   expect(row.edit).toBeNull();
   expect((await fakeImageRequests()).slice(before)).toHaveLength(1);
   await page.getByRole('button', { name: 'Generation settings', exact: true }).click();
-  await expect(page.getByText('Hard binary mask attached; output matches base image dimensions.')).toHaveCount(0);
+  await expect(page.getByText('Hard binary mask attached; output matches the base image, scaled down to 4.2 megapixels if larger.')).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath('08b-legacy-retry-composer.png') });
   writeFileSync(testInfo.outputPath('legacy-retry.json'), JSON.stringify({ original: id, retry: retryId, retryBodyKeys: Object.keys(sent), storedRetry: row }, null, 2));
 });

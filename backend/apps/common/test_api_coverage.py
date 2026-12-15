@@ -49,6 +49,10 @@ EXPECTED = {'/api/admin/activity': ['GET'],
  '/api/generate/depth': ['POST'],
  '/api/generate/depth/status': ['GET'],
  '/api/generate/image': ['POST'],
+ '/api/generate/image/quote': ['POST'],
+ '/api/generate/image/thread': ['GET', 'DELETE'],
+ '/api/generate/image/follow-up': ['POST'],
+ '/api/generate/image/follow-up/quote': ['POST'],
  '/api/generate/upscale': ['POST'],
  '/api/generate/upscale/status': ['GET'],
  '/api/generate/cancel': ['POST'],
@@ -258,9 +262,9 @@ class CompleteApiCoverageTests(SimpleTestCase):
     def test_all_139_explicit_methods_resolve_to_the_declared_python_handlers(self):
         # 90 migrated methods, the media resolver, the managed-portrait routes, the admin provider error log, agent access,
         # board roles, board sync, board AI jobs, board history, synced copies, board work tables, board media, the board
-        # integration slices, Agents tab voice notes, agent runs and the provider rate, price margin and spend routes.
-        self.assertEqual(len(EXPECTED),169)
-        self.assertEqual(sum(map(len,EXPECTED.values())),233)
+        # integration slices, Agents tab voice notes, agent runs, the provider rate, price margin and spend routes, and the image quote, thread and follow-up routes.
+        self.assertEqual(len(EXPECTED),173)
+        self.assertEqual(sum(map(len,EXPECTED.values())),238)
         resolved_routes=set()
         for path,methods in EXPECTED.items():
             with self.subTest(path=path):
@@ -324,6 +328,10 @@ NEGATIVE_STATUS = {
  '/api/generate/depth': {'POST':401},
  '/api/generate/depth/status': {'GET':401},
  '/api/generate/image': {'POST':401},
+ '/api/generate/image/quote': {'POST':401},
+ '/api/generate/image/thread': {'GET':401,'DELETE':401},
+ '/api/generate/image/follow-up': {'POST':401},
+ '/api/generate/image/follow-up/quote': {'POST':401},
  '/api/generate/upscale': {'POST':401},
  '/api/generate/upscale/status': {'GET':401},
  '/api/generate/cancel': {'POST':401},
@@ -464,7 +472,7 @@ class CompleteApiNegativeBoundaryTests(TransactionTestCase):
                             if path=='/api/auth/me' and method=='GET': self.assertEqual(response.json(),{'user':None})
                             if path=='/api/auth/logout': self.assertEqual(response.json(),{'ok':True})
                             seen.add((mode,path,method))
-            self.assertEqual(len(seen),3*233)
+            self.assertEqual(len(seen),3*238)
             self.assert_no_effects(before)
 
     def test_every_unsafe_method_rejects_hostile_origin_even_with_valid_credentials(self):

@@ -11,7 +11,11 @@ from apps.generation.realtime import publish_best_effort
 
 MAX_REGIONS = 4
 MAX_MASK_BYTES = 8 * 1024 * 1024
-MAX_BASE_BYTES = 20 * 1024 * 1024
+# A 4K Nano Banana 3 PNG is about 16 MP; larger bases are scaled down before they are sent.
+MAX_BASE_BYTES = 64 * 1024 * 1024
+MIN_PIXELS = 512 * 512
+# The largest Nano Banana 3 output, 8K at 1:1.
+MAX_PIXELS = 8192 * 8192
 
 
 def validate_regions(mask):
@@ -42,12 +46,15 @@ def validate_images(mask_edit, storage):
 
     def read(ref, maximum):
         image = Image.open(io.BytesIO(storage.read_reference_bytes(ref, max_bytes=maximum)['bytes']))
-        if not 262144 <= image.width * image.height <= 4194304 or not 1/8 <= image.width / image.height <= 8:
-            raise ValueError('Tagged mask edits require a base and masks from 0.26 to 4.2 MP, with aspect ratio 1:8 to 8:1.')
-        image.load()
+        # Larger pairs are scaled down to the provider's masked-editing limit when each step is sent
+        # (providers.gemini.fit_mask_edit). The declared size is refused before any pixels are decoded.
+        if not MIN_PIXELS <= image.width * image.height <= MAX_PIXELS or not 1/8 <= image.width / image.height <= 8:
+            raise ValueError('Tagged mask edits require a base and masks of 0.26 MP to 67.1 MP, with aspect ratio 1:8 to 8:1.')
         return image
 
-    base = ImageOps.exif_transpose(read(mask_edit['baseImage'], MAX_BASE_BYTES))
+    base = read(mask_edit['baseImage'], MAX_BASE_BYTES)
+    base.load()
+    base = ImageOps.exif_transpose(base)
     if base.convert('RGBA').getchannel('A').getextrema() != (255, 255):
         raise ValueError('Mask base image must be opaque.')
     for region in mask_edit['regions']:
