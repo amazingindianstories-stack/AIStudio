@@ -92,7 +92,7 @@ queued -> running -> waiting_approval | waiting_jobs | paused_limit -> completed
   (re-checked before every step) with idempotency key `<run id>:<step index>`, tags `runId` and `stepIndex`. The next
   action is always derived from the journal: after a crash an `llm` step without an outcome is re-issued, and a `tool`
   step without an outcome is replayed with the same key, which returns the first receipt instead of paying twice.
-- **Paid tools never wait.** `generate_image`, `generate_video`, `upscale_media` and `finalize_draft` are sent with
+- **Paid tools never wait.** `generate_image`, `generate_video`, `refine_image`, `upscale_media` and `finalize_draft` are sent with
   `wait=false`. Each job they create gets `generations.agent_run_id`, `created_via='agent'` and an `agent_chat_assets`
   output row; the run then sits in `waiting_jobs` until every linked job is terminal (rechecked each worker tick) or
   the artist sends a message, and the model is told how the jobs finished.
