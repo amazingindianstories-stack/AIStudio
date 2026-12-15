@@ -85,25 +85,6 @@ class FitMaskEditTests(SimpleTestCase):
         self.assertEqual((base['mimeType'], opened(base).format), ('image/png', 'PNG'))
 
 
-class MaskEditPayloadTests(SimpleTestCase):
-    def payload(self, options):
-        return gemini.build_payload({
-            'assembled': {'groups': [], 'instruction': 'Replace the masked area'}, 'modelDisplay': 'Nano Banana 3',
-            'options': options, 'maskEdit': {'baseImage': {'mimeType': 'image/png', 'data': 'BASE'},
-                                             'mask': {'mimeType': 'image/png', 'data': 'MASK'}}})
-
-    def test_the_default_background_choices_stay_out_of_a_mask_edit(self):
-        # The composer sends 'auto' and MCP 'opaque' by default; a mask edit sends the imageConfig proven in production.
-        for options in ({}, {'background': 'auto'}, {'background': 'opaque'}):
-            with self.subTest(options=options):
-                self.assertEqual(self.payload(options)['generationConfig']['imageConfig'],
-                                 {'imageOutputOptions': {'mimeType': 'image/png'}})
-
-    def test_an_explicit_transparent_background_is_still_sent(self):
-        self.assertEqual(self.payload({'background': 'transparent'})['generationConfig']['imageConfig'],
-                         {'imageOutputOptions': {'mimeType': 'image/png'}, 'background': 'TRANSPARENT'})
-
-
 class MaskEditExecutionTests(SimpleTestCase):
     def test_a_stored_4k_base_reaches_the_provider_within_the_limit_and_stays_unchanged_in_storage(self):
         storage = StorageService(MemoryAdapter())
@@ -131,6 +112,5 @@ class MaskEditExecutionTests(SimpleTestCase):
         self.assertLessEqual(base.width * base.height, LIMIT)
         self.assertEqual(storage.read_reference_bytes('/api/media/generations/base.png')['bytes'], base_bytes)
         body = gemini.build_payload(payload)
-        self.assertEqual(body['generationConfig']['imageConfig'], {'imageOutputOptions': {'mimeType': 'image/png'}})
         self.assertEqual([part.get('imageMetadata', {}).get('referenceType') for part in body['contents'][0]['parts'][:2]],
                          ['BASE_IMAGE', 'MASK'])

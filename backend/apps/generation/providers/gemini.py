@@ -179,10 +179,6 @@ def build_payload(input, env=None):
     from .gemini_options import apply_options
     options = input.get('options') or {}
     apply_options(config, options)
-    if mask_edit and image_config.get('background') in ('AUTO', 'OPAQUE'):
-        # The output keeps BASE_IMAGE's pixels outside the mask, so the default background choice (composer 'auto',
-        # MCP 'opaque') stays out of the request; mask edits then send the imageConfig that succeeded in production.
-        image_config.pop('background')
     # Nano Banana 3 defaults to lossless PNG; only an explicit 'auto' leaves the format to the provider.
     # Upscale and SVG layering keep their own provider-defined outputs.
     if ('format' in (capability(model['name'], 'generationControls', None) or {}) and 'format' not in options

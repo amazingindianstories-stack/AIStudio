@@ -3,7 +3,7 @@ import base64
 import io
 import json
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.test import TransactionTestCase, override_settings
 from PIL import Image
@@ -152,6 +152,20 @@ class TaggedMaskEnqueueTests(TransactionTestCase):
         tiny = (256, 256)
         self.assertRefused({'model': MODEL, 'prompt': 'x', 'imageMask': {'baseImage': data_url(base_png(tiny)),
                             'regions': [region('Shirt', mask=data_url(mask_png(box=(0, 0, 64, 64), size=tiny)))]}}, '0.26 MP')
+
+    def test_an_oversized_declared_mask_is_refused_before_it_is_decoded(self):
+        self.cookie()
+        output = io.BytesIO()
+        Image.new('1', (8193, 8193)).save(output, format='PNG')
+        oversized = region('Shirt', mask=data_url(output.getvalue()))
+        from PIL import ImageFile
+        decoded, load = [], ImageFile.ImageFile.load
+        def record(image):
+            decoded.append(image.size)
+            return load(image)
+        with patch.object(ImageFile.ImageFile, 'load', record):
+            self.assertRefused(mask_body([oversized]), '67.1 MP')
+        self.assertNotIn((8193, 8193), decoded)
 
     def test_mask_images_must_be_binary_png_matching_the_base(self):
         self.cookie()

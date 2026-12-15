@@ -122,8 +122,6 @@ class ProductParityTests(StorageMixin, McpCase):
         sent = {name: Image.open(io.BytesIO(base64.b64decode(payload['maskEdit'][name]['data']))) for name in ('baseImage', 'mask')}
         self.assertEqual(sent['baseImage'].size, sent['mask'].size)
         self.assertLessEqual(sent['baseImage'].width * sent['baseImage'].height, gemini.MASK_EDIT_MAX_PIXELS)
-        self.assertEqual(gemini.build_payload(payload)['generationConfig']['imageConfig'],
-                         {'imageOutputOptions': {'mimeType': 'image/png'}})
 
     def test_direct_upscale_rejects_unsupported_targets_without_creating_jobs(self):
         before = Generation.objects.count()
