@@ -1,12 +1,15 @@
 """Vertex NB3 stateful images. Each stored turn has an independent seven-day TTL.
 
 Wire contract: cloud.google.com/gemini/platform/models/capabilities/interactions/developer-guide
-(read 2026-12-14). Only create is paid; lifecycle requests never create work.
+(read 2026-12-14). Only create is paid; lifecycle requests never create work. Create retries an unbilled busy
+answer in place, as gemini.generate_image does.
 """
 import re
 import os
 from urllib.parse import quote
 
+from apps.generation import provider_errors
+from apps.generation.services.deadline import Cancellation
 from apps.integrations.transport import HttpTransport, ProviderError
 from . import gemini, omni
 
@@ -127,14 +130,27 @@ def request(method, task_id=None, *, body=None, action=None, env=None, signal=No
     url = endpoint + ('/' + quote(task_id, safe='') if task_id else '') + ('/' + action if action else '')
     transport = transport or HttpTransport(allowed_hosts=['aiplatform.googleapis.com'], timeout=300,
                                           max_response_bytes=RESPONSE_LIMIT)
-    response = transport.request(method, url, headers={**headers, 'Content-Type': 'application/json'}, body=body, signal=signal)
-    if method == 'DELETE' and response.status in (404, 410):
-        return {}
-    if not response.ok:
+    create = method == 'POST' and not action
+    if create:
+        signal = signal or Cancellation()
+    send = lambda: transport.request(method, url, headers={**headers, 'Content-Type': 'application/json'}, body=body, signal=signal)
+
+    def failure(response):
         error = ProviderError(f'NB3 interaction {method} failed ({response.status}).', status=response.status,
-                              may_have_submitted=method == 'POST' and not action and response.status not in (400, 429, 503))
+                              may_have_submitted=create and response.status not in (400, 429, 503),
+                              provider_response=provider_errors.capture('gemini', phase='create', status=response.status,
+                                                                        body=response.text, headers=response.headers)
+                              if create else None)
         error.terminal = method == 'GET' and response.status in (400, 404, 410)
-        raise error
+        return error
+    if create:
+        response = gemini.post_retrying_busy(send, failure, signal, retry=True)
+    else:
+        response = send()
+        if method == 'DELETE' and response.status in (404, 410):
+            return {}
+        if not response.ok:
+            raise failure(response)
     result = response.json() if response.body else {}
     if method == 'GET':
         result['responseBytes'] = len(response.body)

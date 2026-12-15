@@ -164,6 +164,22 @@ class SocketDeadlineTests(SimpleTestCase):
         finally:
             release.set()
 
+    def test_actual_transport_dns_failure_is_reported_unsubmitted(self):
+        from apps.generation.services.executor import submission_uncertain
+        from apps.integrations.request_deadline import BoundedResolver
+        def unresolvable(*args, **kwargs):
+            raise socket.gaierror('Temporary failure in name resolution')
+        for name, lookup in (('lookup failure', unresolvable), ('no addresses', lambda *args, **kwargs: [])):
+            with self.subTest(name), patch('apps.integrations.request_deadline.RESOLVER', BoundedResolver(slots=1, lookup=lookup)), \
+                    patch('apps.integrations.request_deadline.socket.socket') as create:
+                with self.assertRaises(ProviderError) as failure:
+                    HttpTransport(allowed_hosts=['fixture.invalid'], timeout=1).request(
+                        'POST', 'https://fixture.invalid/paid', body={'prompt': 'never sent'})
+                self.assertEqual(failure.exception.code, 'dns_failed')
+                self.assertIs(failure.exception.may_have_submitted, False)
+                self.assertFalse(submission_uncertain(failure.exception))
+                create.assert_not_called()
+
     def test_actual_tls_success_and_hostname_verification_preserved(self):
         import ssl
         import tempfile

@@ -1,4 +1,4 @@
-"""Paid-generation reservation and single-submit guard.
+"""Paid-generation reservation and single-submit guard, with Nano Banana 3's in-claim unbilled busy retries.
 
 Ported from the production launcher overlay. The database schema it calls
 (``goal4_preview_paid_budget``: ``reserve``/``transition``/``registered`` plus
@@ -291,7 +291,7 @@ def transcribe(run,claimed,*args,**kwargs):
  finally:STATE.active=None
 def check_request(transport,method,url,body):
  """HttpTransport.request: anything but GET/HEAD must be a requested provider cancel or the active claim's one quoted POST,
- claimed ATTEMPTING->SUBMITTING."""
+ claimed ATTEMPTING->SUBMITTING, or a Nano Banana 3 busy retry that ``unbilled_answer`` permitted."""
  if not enabled():return
  from django.db import connection
  from apps.integrations.transport import ProviderError
@@ -325,7 +325,25 @@ def check_request(transport,method,url,body):
    for part in path.split('.'):value=value.get(part) if isinstance(value,dict) else None
    require(type(value) in (int,float) and 0<=value<=maximum,'Missing or excessive priced token/output bound')
   require(connection.get_autocommit(),'Paid submit claim must be durable')
+  if active.pop('unbilled_retry',False):
+   active['posted']=True;return
   with connection.cursor() as cursor:cursor.execute('SELECT goal4_preview_paid_budget.transition(%s,%s,%s,%s)',[active['id'],fingerprint(active['contract']),'ATTEMPTING','SUBMITTING'])
+  active['posted']=True
+def unbilled_answer(record):
+ """gemini.post_retrying_busy (generateContent or an Interactions create): the active Nano Banana 3 POST was answered with an unbilled 429/503, which permits one more
+ POST in the same claim. A billed, missing or unknown answer never reaches here, so the claim stays spent."""
+ if not enabled():return True
+ from apps.generation.model_registry import model_definition
+ from apps.generation.providers import gemini
+ active=getattr(STATE,'active',None)
+ if (not active or not active.get('posted') or active['contract']['kind']!='image' or
+     (model_definition(active['contract']['model']) or {}).get('providerModelId') not in gemini.BUSY_RETRY_MODELS or
+     active.get('unbilled_retries',0)>=len(gemini.BUSY_RETRY_BACKOFF_MS) or
+     not (isinstance(record,dict) and record.get('provider')=='gemini' and record.get('phase')=='create' and
+          record.get('httpStatus') in gemini.UNPROCESSED_STATUSES and record.get('unbilled') is True)):
+  return False
+ active.update(posted=False,unbilled_retry=True,unbilled_retries=active.get('unbilled_retries',0)+1)
+ return True
 CANCEL_ENDPOINTS={'DELETE':('byteplus','https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks/','')}
 def vision_task(url,body,action):
  """The task id of an exact OmniHuman Vision request for ``action`` (a {req_key, task_id} body only), else None."""

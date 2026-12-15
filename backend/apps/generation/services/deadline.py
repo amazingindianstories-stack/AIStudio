@@ -39,11 +39,13 @@ class Cancellation:
         self.deadline = time.monotonic() + timeout_ms / 1000
         self.cancelled = threading.Event()
         self.request_started = False   # set once any provider request has gone on the wire (transport.admit_request)
+        self.requests_admitted = 0
         self.shielded = False   # a paid provider call with no receipt yet: a worker stop waits for it instead of cutting it off
 
     def admit_request(self):
         self.check()
         self.request_started = True
+        self.requests_admitted += 1
 
     def check(self):
         if self.cancelled.is_set():

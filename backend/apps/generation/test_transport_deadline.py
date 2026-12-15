@@ -186,7 +186,9 @@ class ProviderResponseDeadlineTests(SimpleTestCase):
         self.assertEqual(diagnostic['event'], 'SEEDREAM_OPERATIONAL_FAILURE')
         self.assertEqual([cause['code'] for cause in diagnostic['causes']][:2], ['connect_failed', 'connect_failed'])
 
-    def test_seedream_diagnostic_keeps_dns_capacity_classification(self):
+    def test_seedream_diagnostic_keeps_dns_classification(self):
         from apps.generation.providers import seedream
-        busy = ProviderError('Provider DNS capacity busy.', code='dns_capacity_busy', may_have_submitted=False)
-        self.assertEqual(seedream.failure_diagnostic(busy, 0)['causes'], [{'class': 'ProviderError', 'code': 'dns_capacity_busy'}])
+        for code in ('dns_capacity_busy', 'dns_failed'):
+            with self.subTest(code=code):
+                failure = ProviderError('Provider DNS failure.', code=code, may_have_submitted=False)
+                self.assertEqual(seedream.failure_diagnostic(failure, 0)['causes'], [{'class': 'ProviderError', 'code': code}])
