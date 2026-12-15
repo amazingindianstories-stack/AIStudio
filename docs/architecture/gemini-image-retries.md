@@ -9,8 +9,10 @@ three times, waiting about 2, 5 and 12 seconds with up to 20% jitter. A
 provider RetryInfo delay is a minimum. The waits together stay within 24
 seconds and inside the job's execution deadline; a wait that does not fit
 ends the job with the last busy answer and the existing busy copy. A worker
-stop during a wait, or before the next POST goes on the wire, ends the same way
-at once: nothing is in flight, so the stop is not held for the shutdown drain.
+stop during a wait, or before the next POST goes on the wire, ends the same way.
+When no earlier request of the job may have been billed, it ends at once and the
+stop is not held for the shutdown drain; a best-of job whose earlier candidate
+already succeeded keeps the drain, so that candidate can still complete the job.
 A retry POST that provably never reached the provider (a DNS or connection
 failure) also ends with the last busy answer.
 The job stays `running` and keeps its worker slot while it waits.

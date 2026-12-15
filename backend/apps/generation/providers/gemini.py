@@ -190,16 +190,19 @@ def generate_image(input, *, transport=None, env=None, signal=None):
     signal.check()
     from apps.generation.services import paid_guard
     retry, waited_ms, busy, delay = 0, 0, None, None
+    prior = signal.request_started
     while True:
+        admitted = signal.requests_admitted
         if busy is not None:
-            signal.request_started = False
+            signal.request_started = prior
         try:
             if busy is not None:
                 signal.wait(delay)
             response = transport.request('POST', url,
                 headers={'Content-Type': 'application/json', **credentials}, body=body, signal=signal)
         except Exception as failure:
-            if busy is None or (signal.request_started and getattr(failure, 'may_have_submitted', True) is not False):
+            if busy is None or (signal.requests_admitted > admitted
+                                and getattr(failure, 'may_have_submitted', True) is not False):
                 raise
             signal.request_started = True
             raise busy
