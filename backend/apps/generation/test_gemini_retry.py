@@ -113,9 +113,9 @@ class RetryTests(TransactionTestCase):
         waiting = self.job()
         self.assertEqual(admission.snapshot(waiting, now=executor.now_ms(), best_of=1)['window_rows'], 1)
 
-    def test_lost_answer_is_unknown_and_never_retried(self):
+    def retry_raises(self, failure):
         item = self.job()
-        answers = [fixtures.throttle(429), TimeoutError('fixture timeout'), success()]
+        answers = [fixtures.throttle(429), failure, success()]
         def on_wire(*args, signal=None, **kwargs):
             admit_request(signal)
             answer = answers.pop(0)
@@ -126,8 +126,27 @@ class RetryTests(TransactionTestCase):
                 HttpTransport, '_send', side_effect=on_wire) as network:
             self.assertEqual(self.run_job(item)['kind'], 'failed')
         self.assertEqual(network.call_count, 2)
+        return item
+
+    def test_lost_answer_is_unknown_and_never_retried(self):
+        item = self.retry_raises(TimeoutError('fixture timeout'))
         self.assertIn('may still have been accepted', item.error)
         self.assertEqual(item.cost_basis, cost_basis.BILLING_UNCONFIRMED)
+
+    def test_a_retry_that_provably_never_reached_the_provider_keeps_the_unbilled_busy_failure(self):
+        from apps.integrations.transport import ProviderError
+        for failure in (ProviderError('Provider DNS deadline exceeded.', code='request_deadline', may_have_submitted=False),
+                        ProviderError('Provider connection could not be established.', code='connect_failed',
+                                      may_have_submitted=False)):
+            with self.subTest(code=failure.code):
+                item = self.retry_raises(failure)
+                self.assertEqual(generation_item(item)['error'], failure_copy.BUSY + ' Provider code: RESOURCE_EXHAUSTED.')
+                self.assertNotEqual(item.cost_basis, cost_basis.BILLING_UNCONFIRMED)
+                (record,) = item.provider_responses
+                self.assertEqual((record['httpStatus'], record['unbilled']), (429, True))
+                waiting = self.job()
+                self.assertEqual(admission.snapshot(waiting, now=executor.now_ms(), best_of=1)['window_rows'], 0)
+                Generation.objects.all().delete()
 
     def test_retryinfo_is_a_minimum_delay_and_a_longer_one_ends_the_retries(self):
         item = self.job()

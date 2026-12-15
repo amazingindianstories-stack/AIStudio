@@ -11,6 +11,8 @@ seconds and inside the job's execution deadline; a wait that does not fit
 ends the job with the last busy answer and the existing busy copy. A worker
 stop during a wait, or before the next POST goes on the wire, ends the same way
 at once: nothing is in flight, so the stop is not held for the shutdown drain.
+A retry POST that provably never reached the provider (a DNS or connection
+failure) also ends with the last busy answer.
 The job stays `running` and keeps its worker slot while it waits.
 
 The paid guard (`backend/apps/generation/services/paid_guard.py`) keeps one

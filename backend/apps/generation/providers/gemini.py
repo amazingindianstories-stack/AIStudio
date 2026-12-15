@@ -198,8 +198,8 @@ def generate_image(input, *, transport=None, env=None, signal=None):
                 signal.wait(delay)
             response = transport.request('POST', url,
                 headers={'Content-Type': 'application/json', **credentials}, body=body, signal=signal)
-        except Exception:
-            if busy is None or signal.request_started:
+        except Exception as failure:
+            if busy is None or (signal.request_started and getattr(failure, 'may_have_submitted', True) is not False):
                 raise
             signal.request_started = True
             raise busy
