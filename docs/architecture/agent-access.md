@@ -47,10 +47,10 @@ endpoints.
   are refusals, recorded in `agent_runs.error.hits`: a second one of the same kind ends the run `failed` with
   `error = {code: 'limit', kind}`. The pause records the refused step's estimate in `error.costCents`, and
   `resume_run` requeues only when that same step fits again.
-- Each grant (a personal access token or one connected app) has its own daily cap (default $10, never above
-  the user cap) and an auto-approve amount (default 25 cents, 0 to 100). Jobs at or below the auto-approve
-  amount start right away unless they cost $1.00 or more: those always need the user's confirmation, whatever
-  the auto-approve amount. Amounts are estimator cents, the unit of `generations.cost_cents`.
+- Each grant (a personal access token or one connected app) has its own daily cap (default $3,000, never above
+  the user cap; the Agents tab grant keeps $10) and an auto-approve amount (default 25 cents, 0 to 100). Jobs at
+  or below the auto-approve amount start right away unless they cost $1.00 or more: those always need the user's
+  confirmation, whatever the auto-approve amount. Amounts are estimator cents, the unit of `generations.cost_cents`.
 
 ## Tokens
 

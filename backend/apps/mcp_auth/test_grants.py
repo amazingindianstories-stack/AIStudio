@@ -55,7 +55,7 @@ class NewTableGrantTests(TransactionTestCase):
 
 
 class DailyCapMigrationTests(TransactionTestCase):
-    """0002 raises connections still at the old $10 default to the new default, leaves chosen caps, and reverses."""
+    """0002 raises connections still at the old $10 default to the new default, leaves chosen caps, and never lowers a cap on reverse."""
     BEFORE = [('mcp_auth', '0001_initial')]
 
     def caps(self):
@@ -63,7 +63,7 @@ class DailyCapMigrationTests(TransactionTestCase):
             cursor.execute('SELECT name, daily_cap_cents FROM mcp_tokens ORDER BY name')
             return dict(cursor.fetchall())
 
-    def test_old_default_rows_are_raised_custom_rows_untouched_and_reverse_restores(self):
+    def test_old_default_rows_are_raised_custom_rows_untouched_and_reverse_leaves_caps(self):
         final = MigrationExecutor(connection).loader.graph.leaf_nodes()
         try:
             MigrationExecutor(connection).migrate(self.BEFORE)
@@ -79,6 +79,6 @@ class DailyCapMigrationTests(TransactionTestCase):
             self.assertEqual(self.caps(), {'old-default': policy.TOKEN_DAILY_CAP_DEFAULT, 'custom-low': 500, 'custom-high': 5000,
                                            'already-new': 300000})
             MigrationExecutor(connection).migrate(self.BEFORE)
-            self.assertEqual(self.caps(), {'old-default': 1000, 'custom-low': 500, 'custom-high': 5000, 'already-new': 1000})
+            self.assertEqual(self.caps(), {'old-default': 300000, 'custom-low': 500, 'custom-high': 5000, 'already-new': 300000})
         finally:
             MigrationExecutor(connection).migrate(final)

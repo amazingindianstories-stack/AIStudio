@@ -109,7 +109,7 @@ def seed_fixture(artifact):
         'password_hash': credentials['hash'], 'password_salt': credentials['salt'], 'role': 'admin', 'created_at': 1})
     AppSetting.objects.update_or_create(key=policy.ENABLED_LIMIT, defaults={'value': 'true', 'updated_at': now})
     policy.set_enabled(USER_ID, True, now)
-    # Owner defaults, as in production: no per-user agent cap or job limit, the main token at the default caps.
+    # Owner defaults, as in production: no per-user agent cap or job limit; the main token at a $10 cap so a budget refusal can happen.
     UserLimit.objects.filter(user_id=USER_ID, key__in=(policy.DAILY_CAP_LIMIT, policy.ACTIVE_JOBS_LIMIT)).delete()
     # OmniHuman has no default rate; an admin sets the account's rate (the MCP tests use the same fixture value).
     Pricing.objects.get_or_create(model='OmniHuman 2.0', defaults={'unit_cost_cents': 7, 'unit': 'per_second', 'notes': ''})
@@ -134,7 +134,7 @@ def seed_fixture(artifact):
         '-t', '5', '-ac', '1', str(voice)], check=True)
     user.refresh_from_db()
     expires = now + 7 * policy.DAY_MS
-    raw, _ = tokens.issue(user, 'pat', scopes=list(policy.SCOPES), daily_cap_cents=policy.TOKEN_DAILY_CAP_DEFAULT,
+    raw, _ = tokens.issue(user, 'pat', scopes=list(policy.SCOPES), daily_cap_cents=policy.AGENT_GRANT_DAILY_CAP,
                           auto_approve_cents=policy.AUTO_APPROVE_DEFAULT, expires_at=expires, name='MCP harness')
     spare, spare_row = tokens.issue(user, 'pat', scopes=['veevee.read'], daily_cap_cents=1, auto_approve_cents=0,
                                     expires_at=expires, name='MCP harness spare')
@@ -302,7 +302,7 @@ class Probe:
         return buffer.getvalue()
 
     async def budget(self, client):
-        """A confirmed 30 s 1080p Seedance 2.5 final passes the default $10 token cap and is refused before any row exists."""
+        """A confirmed 30 s 1080p Seedance 2.5 final passes the harness token's $10 cap and is refused before any row exists."""
         arguments = {'model': 'seedance-25', 'prompt': 'MCP harness: over budget', 'durationSeconds': 30, 'resolution': '1080p'}
         quoted = await self.tool(client, 'generate_video', arguments)
         if not self.check('budget: a 30 s 1080p Seedance 2.5 quote asks for confirmation', quoted and quoted['outcome'] == 'quote_required'
