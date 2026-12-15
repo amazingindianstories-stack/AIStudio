@@ -2135,7 +2135,7 @@ export const useStore = create((set, get) => ({
       imageGenerationOptions: item.imageGenerationOptions || {},
       imageQuality: imageQualityFor(composerModel(item.model), item.imageQuality),
       imageBackground: imageBackgroundFor(composerModel(item.model), item.imageBackground),
-      imageMask: item.imageMask || null,
+      imageMask: item.maskChain ? item.imageMask || null : null,
       imageLayers: item.imageLayers
         ? { enabled: true, maxImages: item.imageLayers.maxImages, textRecognition: item.imageLayers.textRecognition === true }
         : { enabled: false, maxImages: 30, textRecognition: false },

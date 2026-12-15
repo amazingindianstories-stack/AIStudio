@@ -135,9 +135,24 @@ def base_image(item, fallback):
     return previous.url
 
 
-def public_chain(item):
+def group(row):
+    return (row.user_id, chain(row)['rootId'], row.project_id)
+
+
+def siblings(items):
+    """Every chain step for a page of rows in one indexed query. A step is only summarized beside steps in its own project."""
+    chained = [row for row in items if chain(row)]
+    groups = {}
+    if chained:
+        for row in Generation.objects.filter(user_id__in={row.user_id for row in chained},
+                submission_input__maskChain__rootId__in={chain(row)['rootId'] for row in chained}).order_by('created_at', 'id'):
+            groups.setdefault(group(row), []).append(row)
+    return groups
+
+
+def public_chain(item, groups=None):
     from apps.generation.cost_basis import item_price
-    steps = list(rows(item))
+    steps = (siblings([item]) if groups is None else groups).get(group(item)) or [item]
     return {'maskChain': chain(item), 'canCancel': any(row.status == 'queued' for row in steps),
         'maskSteps': [{'id': str(row.id), 'tag': chain(row)['tag'], 'instruction': chain(row)['instruction'],
             'status': 'skipped' if row.provider_status == 'MASK_SKIPPED' else row.status,

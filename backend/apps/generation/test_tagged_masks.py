@@ -260,6 +260,41 @@ class TaggedMaskChainTests(TransactionTestCase):
         self.assertEqual(item['imageMask']['regions'][1]['mask'], '/api/media/mask1.png')
 
 
+    def test_listing_reads_every_chain_step_in_one_query_regardless_of_page_size(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from .services.reads import get_generations
+        owner = SimpleNamespace(id=session_fixtures.UID, role='user')
+        counts = []
+        for size in (1, 4):
+            ids = [str(row.id) for row in self.make_chain(size)]
+            with CaptureQueriesContext(connection) as queries:
+                items = get_generations(ids, user=owner)['items']
+            self.assertEqual([len(item['maskSteps']) for item in items], [size] * size)
+            counts.append(len(queries))
+        self.assertEqual(counts[0], counts[1])
+
+    def test_a_step_moved_into_a_hidden_project_is_not_summarized_beside_the_others(self):
+        from uuid import uuid4
+        from apps.projects.models import Project
+        from .services.reads import get_generations
+        shared = Project.objects.create(id=uuid4(), name='Shared', access='all', created_at=1, updated_at=1)
+        private = Project.objects.create(id=uuid4(), name='Private', access='users', created_by=session_fixtures.UID,
+            created_at=1, updated_at=1)
+        first, second = self.make_chain(2)
+        Generation.objects.filter(pk__in=[first.pk, second.pk]).update(project_id=shared.id)
+        Generation.objects.filter(pk=first.pk).update(project_id=private.id, url='/api/media/generations/hidden.png',
+            status='succeeded')
+        viewer = SimpleNamespace(id=str(uuid4()), role='user')
+        result = get_generations([str(first.id), str(second.id)], user=viewer)
+        self.assertEqual(result['missing'], [str(first.id)])
+        [item] = result['items']
+        self.assertEqual([step['id'] for step in item['maskSteps']], [str(second.id)])
+        self.assertEqual([r['tag'] for r in item['imageMask']['regions']], ['T1'])
+        self.assertNotIn('T0', json.dumps(item['maskSteps']) + json.dumps(item['imageMask']))
+        self.assertNotIn('hidden.png', json.dumps(item))
+        self.assertNotIn('do 0', json.dumps(item))
+
 class TaggedMaskExecutionTests(TransactionTestCase):
     """The provider sees exactly one BASE_IMAGE and one MASK per call; the mock provider replaces Gemini."""
     setUp = session_fixtures.SettingsTests.setUp

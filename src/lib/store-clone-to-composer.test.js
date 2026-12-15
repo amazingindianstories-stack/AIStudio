@@ -118,3 +118,43 @@ test("reopening a tagged mask step restores the original prompt, not the step's 
   assert.equal(useStore.getState().editInComposer(item.id).ok, true);
   assert.equal(useStore.getState().prompt, "make it summer");
 });
+
+test("retrying a legacy single-mask edit submits without the stored mask, as before tagged masks", async () => {
+  const prevFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
+    return { ok: true, status: 200, json: async () => ({ item: { id: "gen-2", kind: "image", status: "queued" } }) };
+  };
+  const item = {
+    id: "gen-legacy",
+    kind: "image",
+    model: "Nano Banana 3",
+    prompt: "Fix the sky",
+    aspectRatio: "1:1",
+    resolution: "1K",
+    projectId: "proj-1",
+    folderId: null,
+    referenceImages: [],
+    imageMask: { baseImage: "/api/media/base.png", mask: "/api/media/mask.png" },
+  };
+  useStore.setState({
+    currentUser: { id: "u1" },
+    projects: [{ id: "proj-1" }],
+    activeProjectId: "proj-1",
+    availableModelIds: ["nano-banana-3"],
+    availabilityAnswered: true,
+    items: [item],
+    imageMask: { baseImage: "/api/media/other.png", regions: [{ tag: "Hat", instruction: "make red", mask: "/api/media/hat.png" }] },
+  });
+  try {
+    const res = await useStore.getState().regenerate(item.id);
+    assert.equal(res?.ok, true, JSON.stringify(res));
+    assert.equal(useStore.getState().imageMask, null);
+    const genCall = calls.find((c) => c.url.includes("/api/generate/image"));
+    assert.ok(genCall, `expected /api/generate/image in ${JSON.stringify(calls.map((c) => c.url))}`);
+    assert.equal(genCall.body.imageMask, undefined);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
