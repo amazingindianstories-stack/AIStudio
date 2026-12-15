@@ -9,8 +9,9 @@ three times, waiting about 2, 5 and 12 seconds with up to 20% jitter. A
 provider RetryInfo delay is a minimum. The waits together stay within 24
 seconds and inside the job's execution deadline; a wait that does not fit
 ends the job with the last busy answer and the existing busy copy. A worker
-stop during a wait ends the same way, because nothing is in flight. The job
-stays `running` and keeps its worker slot while it waits.
+stop during a wait, or before the next POST goes on the wire, ends the same way
+at once: nothing is in flight, so the stop is not held for the shutdown drain.
+The job stays `running` and keeps its worker slot while it waits.
 
 The paid guard (`backend/apps/generation/services/paid_guard.py`) keeps one
 `RESERVED` to `ATTEMPTING` claim per job and one `ATTEMPTING` to `SUBMITTING`

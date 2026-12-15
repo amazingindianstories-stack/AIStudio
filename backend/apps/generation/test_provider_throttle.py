@@ -62,9 +62,10 @@ class LedgerCursor:
 @contextlib.contextmanager
 def paid_guarded(ledger, sent, responses):
     """The production paid guard over a transport that answers with `responses`; a second POST per job is refused."""
-    from apps.integrations.transport import HttpTransport
+    from apps.integrations.transport import HttpTransport, admit_request
 
     def provider(self, method, url, **kwargs):
+        admit_request(kwargs.get('signal'))
         sent.append((method, url))
         return responses.pop(0)
 

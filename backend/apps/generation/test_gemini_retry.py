@@ -1,13 +1,14 @@
 """Nano Banana 3 retries an unbilled busy answer in place, inside its one paid claim, through the real executor and guard."""
 import base64
 import json
+import time
 from unittest.mock import Mock, patch
 
 from django.test import TransactionTestCase, override_settings
-from apps.integrations.transport import HttpResult, HttpTransport
+from apps.integrations.transport import HttpResult, HttpTransport, admit_request
 from apps.media.storage import MemoryAdapter, StorageService
 from testsupport.fake_providers import png_bytes, google_error
-from . import test_provider_throttle as fixtures, failure_copy
+from . import cost_basis, test_provider_throttle as fixtures, failure_copy
 from .models import Generation
 from .providers import gemini
 from .serialization import generation_item
@@ -114,11 +115,19 @@ class RetryTests(TransactionTestCase):
 
     def test_lost_answer_is_unknown_and_never_retried(self):
         item = self.job()
+        answers = [fixtures.throttle(429), TimeoutError('fixture timeout'), success()]
+        def on_wire(*args, signal=None, **kwargs):
+            admit_request(signal)
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         with fixtures.paid_guarded({item.id: 'RESERVED'}, [], []), patch.object(
-                HttpTransport, '_send', side_effect=[fixtures.throttle(429), TimeoutError('fixture timeout'), success()]) as network:
+                HttpTransport, '_send', side_effect=on_wire) as network:
             self.assertEqual(self.run_job(item)['kind'], 'failed')
         self.assertEqual(network.call_count, 2)
         self.assertIn('may still have been accepted', item.error)
+        self.assertEqual(item.cost_basis, cost_basis.BILLING_UNCONFIRMED)
 
     def test_retryinfo_is_a_minimum_delay_and_a_longer_one_ends_the_retries(self):
         item = self.job()
@@ -142,18 +151,40 @@ class RetryTests(TransactionTestCase):
         self.assertEqual((len(sent), self.waits), (1, []))
         self.assertIn('busy', generation_item(item)['error'])
 
-    def test_a_stop_during_the_wait_ends_with_the_unbilled_busy_failure(self):
-        item = self.job()
-        signal = Cancellation()
-        def stopped(milliseconds):
-            signal.cancelled.set()
-            signal.check()
+    def stopped_worker(self, stop_on):
+        """A real worker signal whose stop arrives at ``stop_on``: 'answer' (the first busy answer) or 'retry' (the
+        paid-guard check of the retry POST, before it goes on the wire)."""
+        from threading import Event
+        from .worker import WorkerCancellation
+        item, stop = self.job(), Event()
         sent, _, guard = self.guarded(item, [fixtures.throttle(429), success()])
-        with guard, patch.object(signal, 'wait', stopped):
-            self.assertEqual(self.run_job(item, signal=signal)['kind'], 'failed')
-        self.assertEqual(len(sent), 1)
-        self.assertNotIn('may still have been accepted', item.error)
-        self.assertTrue(item.provider_responses[0]['unbilled'])
+        check, ticket = paid_guard.check_request, paid_guard.unbilled_answer
+        def checked(*args):
+            check(*args)
+            if stop_on == 'retry' and len(sent) == 1:
+                stop.set()
+        def answered(record):
+            granted = ticket(record)
+            if stop_on == 'answer':
+                stop.set()
+            return granted
+        with guard, patch.object(paid_guard, 'check_request', checked), patch.object(
+                paid_guard, 'unbilled_answer', answered), patch.object(gemini, 'BUSY_RETRY_BACKOFF_MS', (200, 200, 200)):
+            started = time.monotonic()
+            outcome = self.run_job(item, signal=WorkerCancellation(stop))
+        return item, outcome, sent, time.monotonic() - started
+
+    def test_a_worker_stop_during_the_wait_or_before_the_retry_is_sent_keeps_the_unbilled_busy_failure(self):
+        for stop_on in ('answer', 'retry'):
+            with self.subTest(stop_on=stop_on):
+                item, outcome, sent, elapsed = self.stopped_worker(stop_on)
+                self.assertEqual((outcome['kind'], len(sent)), ('failed', 1))
+                self.assertLess(elapsed, 5, 'nothing is in flight, so the stop is not held for the drain')
+                self.assertEqual(generation_item(item)['error'], failure_copy.BUSY + ' Provider code: RESOURCE_EXHAUSTED.')
+                self.assertNotIn('may still have been accepted', item.error)
+                self.assertNotEqual(item.cost_basis, cost_basis.BILLING_UNCONFIRMED)
+                (record,) = item.provider_responses
+                self.assertEqual((record['httpStatus'], record['unbilled']), (429, True))
 
     def test_other_gemini_models_still_fail_fast(self):
         item = self.job(model='Nano Banana Pro')

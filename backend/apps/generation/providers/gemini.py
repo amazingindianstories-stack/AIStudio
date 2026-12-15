@@ -6,7 +6,7 @@ import re
 import time
 from apps.generation.model_registry import model_definition, capability
 from apps.generation import provider_errors
-from apps.generation.services.deadline import Cancellation, QUEUE_EXECUTION_DEADLINE_MS, QueueExecutionDeadlineError
+from apps.generation.services.deadline import Cancellation, QUEUE_EXECUTION_DEADLINE_MS
 from apps.integrations import google_genai
 from apps.integrations.transport import HttpTransport, ProviderError
 
@@ -189,10 +189,21 @@ def generate_image(input, *, transport=None, env=None, signal=None):
     signal = signal or Cancellation()
     signal.check()
     from apps.generation.services import paid_guard
-    retry, waited_ms = 0, 0
+    retry, waited_ms, busy = 0, 0, None
     while True:
-        response = transport.request('POST', url,
-            headers={'Content-Type': 'application/json', **credentials}, body=body, signal=signal)
+        if busy is not None:
+            signal.request_started = False
+        try:
+            if busy is not None:
+                signal.wait(delay)
+            response = transport.request('POST', url,
+                headers={'Content-Type': 'application/json', **credentials}, body=body, signal=signal)
+        except Exception:
+            if busy is None or signal.request_started:
+                raise
+            signal.request_started = True
+            raise busy
+        signal.request_started = True
         if response.ok:
             break
         error = ProviderError(f'Gemini image error ({response.status}): {response.text[:400]}', status=response.status,
@@ -206,11 +217,7 @@ def generate_image(input, *, transport=None, env=None, signal=None):
         # Other models fail now with the busy state; the user retries once the limit clears.
         if delay is None or not paid_guard.unbilled_answer(error.provider_response):
             raise error
-        try:
-            signal.wait(delay)
-        except QueueExecutionDeadlineError:
-            raise error
-        retry, waited_ms = retry + 1, waited_ms + delay
+        retry, waited_ms, busy = retry + 1, waited_ms + delay, error
     result = response.json()
     if streaming:
         result = merge_stream(result)
