@@ -253,6 +253,10 @@ class ImageThreadTests(TransactionTestCase):
         self.assertEqual(provider.followup_session(child, '4K', {}), {'interactionSession': True, 'threadSeed': True})
         unmeasured = SimpleNamespace(submission_input=session, provider_usage=None)
         self.assertEqual(provider.followup_session(unmeasured, '4K', {}), {'interactionSession': True, 'threadSeed': True})
+        chain_too_large = SimpleNamespace(submission_input=session, provider_usage={'interactionBytes': 3_000_000, 'interactionOversize': 'chain'})
+        self.assertEqual(provider.followup_session(chain_too_large, '4K', {}), {'interactionSession': True, 'threadSeed': True})
+        seed_too_large = SimpleNamespace(submission_input=session, provider_usage={'interactionBytes': 3_000_000, 'interactionOversize': 'seed'})
+        self.assertEqual(provider.followup_session(seed_too_large, '4K', {}), {'interactionSession': False, 'threadSeed': True})
 
 
 class ImageThreadMigrationTests(TransactionTestCase):
@@ -394,6 +398,42 @@ class ImageThreadHTTPTests(TransactionTestCase):
         self.assertEqual((row.status, row.error, row.task_id), ('failed', 'This image session grew too large to retrieve. Generate a new image to continue.', 'native-deep'))
         self.assertEqual(row.cost_cents, first.json()['costCents'])
         self.assertGreater(row.cost_cents, 0)
+
+    def test_oversized_followup_failure_makes_the_next_followup_a_fresh_session_from_the_parent_image(self):
+        from .services import executor, image_execution
+        self.cookie()
+        first = self.client.post('/api/generate/image', {'model': 'Nano Banana 3', 'prompt': 'A teapot',
+            'aspectRatio': '4:5', 'resolution': '2K'}, content_type='application/json')
+        root = Generation.objects.get(pk=first.json()['id'])
+        Generation.objects.filter(pk=root.id).update(status='succeeded', task_id='native-root', url='/api/media/root.png',
+            interaction_expires_at=now_ms() + provider.TTL_MS, provider_usage={'interactionBytes': 3_000_000})
+        body = {'parentId': str(root.id), 'prompt': 'Make it blue'}
+        chained = self.client.post('/api/generate/image/follow-up', body, content_type='application/json', HTTP_IDEMPOTENCY_KEY='oversize-chained')
+        self.assertEqual(chained.status_code, 200, chained.content)
+        identifier = chained.json()['id']
+        self.assertIsNone(Generation.objects.get(pk=identifier).submission_input.get('threadSeed'))
+        def start(item, *, on_task, **kwargs):
+            on_task('native-oversize', interaction_expires_at=now_ms() + provider.TTL_MS)
+            raise image_execution.task_pending()
+        executor.process_generation(identifier, owner='test-oversize-start', heartbeat=False, env={}, image_execute=start)
+        def oversized(item, **kwargs):
+            failure = ProviderError(provider.SESSION_TOO_LARGE, code='response_too_large', may_have_submitted=False)
+            failure.terminal = True
+            raise failure
+        executor.process_generation(identifier, owner='test-oversize-poll', heartbeat=False, env={}, image_execute=oversized)
+        failed = Generation.objects.get(pk=identifier)
+        self.assertEqual((failed.status, failed.error), ('failed', 'This image session grew too large to continue. '
+                         'Your next refinement will start a fresh session from this image.'))
+        read = self.client.get('/api/generate/image/thread', {'id': str(root.id)}).json()
+        self.assertEqual((read['parentId'], read['canContinue']), (str(root.id), True))
+        again = self.client.post('/api/generate/image/follow-up', body, content_type='application/json', HTTP_IDEMPOTENCY_KEY='oversize-reseed')
+        self.assertEqual(again.status_code, 200, again.content)
+        row = Generation.objects.get(pk=again.json()['id'])
+        self.assertEqual((row.image_parent_id, row.submission_input['interactionSession'], row.submission_input['threadSeed']),
+                         (root.id, True, True))
+        with patch.dict('os.environ', {'GCP_PROJECT_ID': 'mock-project'}):
+            quote = paid_guard.quote_for(paid_guard.execution_contract(row), {'approved_scope': paid_guard.UNLIMITED_SCOPE, 'unlimited_new_jobs': True})
+        self.assertEqual(quote['provider_payload_allowed_values']['previous_interaction_id'], [None])
 
     def test_worker_persists_session_receipt_and_resumes_without_a_second_create(self):
         from apps.admin_dashboard.tests import UID

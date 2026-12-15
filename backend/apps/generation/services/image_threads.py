@@ -49,6 +49,21 @@ def parent_for_execution(item):
     return parent
 
 
+def record_oversize(item):
+    """After a follow-up's retrieval proved too large, keep its parent continuable, but never by the same route."""
+    if not item.image_parent_id:
+        return False
+    with transaction.atomic():
+        parent = Generation.objects.select_for_update().filter(pk=item.image_parent_id).first()
+        if parent is None:
+            return False
+        usage = dict(parent.provider_usage or {})
+        seeded = usage.get('interactionOversize') == 'seed' or (item.submission_input or {}).get('threadSeed')
+        usage['interactionOversize'] = 'seed' if seeded else 'chain'
+        Generation.objects.filter(pk=parent.pk).update(provider_usage=usage)
+    return True
+
+
 def rows_for(turn):
     return Generation.objects.filter(image_thread_id=turn.image_thread_id, user_id=turn.user_id)
 

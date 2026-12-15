@@ -246,6 +246,11 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
             responses = [*responses, {'uncertainSubmission': True, 'errorType': type(error).__name__, 'recordedAt': now_ms()}]
         if responses:
             failure['provider_responses'] = responses
+        if terminal and getattr(error, 'code', None) == 'response_too_large' and item.kind == 'image':
+            from apps.generation.providers import nb3_interactions
+            from . import image_threads
+            if nb3_interactions.uses_session(item) and image_threads.record_oversize(item):
+                failure['error'] = nb3_interactions.SESSION_RESEED
         failure.update(failure_cost(item, error, signal, terminal=terminal))
         try:
             failed = _fenced_update(expected, owner, failure)

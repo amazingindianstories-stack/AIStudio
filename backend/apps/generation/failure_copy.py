@@ -101,7 +101,7 @@ def _curated():
         portrait_prepare.REJECTED_MESSAGE,
         seedream.AMBIGUOUS_MESSAGE, seedream.NO_RESULT_MESSAGE, seedream.DOWNLOAD_FAILED_MESSAGE,
         poller.MAGNIFIC_TOO_LARGE, poller.MAGNIFIC_IMAGE_TOO_LARGE, poller.MAGNIFIC_SAVE_FAILED,
-        image_execution.TASK_ABANDONED, image_threads.SESSION_EXPIRED, nb3_interactions.SESSION_TOO_LARGE,
+        image_execution.TASK_ABANDONED, image_threads.SESSION_EXPIRED, nb3_interactions.SESSION_TOO_LARGE, nb3_interactions.SESSION_RESEED,
         poller.POLL_ABANDONED, poller.DOWNLOAD_ABANDONED, poller.OMNIHUMAN_DOWNLOAD_FAILED, poller.OMNIHUMAN_TOO_LARGE,
         upscale_submission.UPSCALE_REJECTED, upscale_submission.UPSCALE_PREPARE_FAILED,
         video_execution.FACE_NOT_READY, video_execution.LOOKUP_UNAVAILABLE,

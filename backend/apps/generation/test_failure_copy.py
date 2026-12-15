@@ -101,8 +101,8 @@ class FailureCopyTests(SimpleTestCase):
             with self.subTest(message=message[:60]):
                 self.assertEqual(copy.public_message(row(), message), message)
 
-    def test_image_session_failures_tell_the_user_to_start_a_new_image(self):
-        for message in (image_threads.SESSION_EXPIRED, nb3_interactions.SESSION_TOO_LARGE):
+    def test_image_session_failures_are_shown_verbatim(self):
+        for message in (image_threads.SESSION_EXPIRED, nb3_interactions.SESSION_TOO_LARGE, nb3_interactions.SESSION_RESEED):
             with self.subTest(message=message):
                 self.assertEqual(copy.public_message(row('image', 'Nano Banana 3'), message), message)
 

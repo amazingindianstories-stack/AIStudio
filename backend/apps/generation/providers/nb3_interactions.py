@@ -16,6 +16,7 @@ RESPONSE_LIMIT = 256 * 1024 * 1024
 CHAIN_BUDGET = RESPONSE_LIMIT - 32 * 1024 * 1024
 LARGEST_8K_BYTES = 155 * 1000 * 1000
 SESSION_TOO_LARGE = 'This image session grew too large to retrieve. Generate a new image to continue.'
+SESSION_RESEED = 'This image session grew too large to continue. Your next refinement will start a fresh session from this image.'
 
 
 def uses_session(item):
@@ -34,12 +35,14 @@ def output_bytes(resolution, options):
 def followup_session(parent, resolution, options):
     """Chain only while the parent's measured retrieval, which echoes every ancestor input and output, plus this
     turn's output stays retrievable. Otherwise send the parent's image into a new session, or into a single
-    generateContent turn when even that session could not be retrieved."""
+    generateContent turn when even that session could not be retrieved. A follow-up whose retrieval already proved
+    too large (interactionOversize) is never retried the same way."""
     turn = output_bytes(resolution, options)
-    measured = (getattr(parent, 'provider_usage', None) or {}).get('interactionBytes')
-    if uses_session(parent) and measured and measured + turn <= CHAIN_BUDGET:
+    usage = getattr(parent, 'provider_usage', None) or {}
+    measured, oversize = usage.get('interactionBytes'), usage.get('interactionOversize')
+    if uses_session(parent) and measured and not oversize and measured + turn <= CHAIN_BUDGET:
         return {'interactionSession': True}
-    if 2 * turn <= CHAIN_BUDGET:
+    if oversize != 'seed' and 2 * turn <= CHAIN_BUDGET:
         return {'interactionSession': True, 'threadSeed': True}
     return {'interactionSession': False, 'threadSeed': True}
 
