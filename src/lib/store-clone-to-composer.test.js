@@ -87,3 +87,34 @@ test("regenerate with staged firstFrame does not send firstFrame or continuation
     globalThis.fetch = prevFetch;
   }
 });
+
+test("reopening a tagged mask step restores the original prompt, not the step's region prompt", async () => {
+  const regions = [
+    { tag: "Shirt", instruction: "make blue", mask: "/api/media/shirt.png" },
+    { tag: "Hat", instruction: "make red", mask: "/api/media/hat.png" },
+  ];
+  const item = {
+    id: "gen-hat",
+    kind: "image",
+    model: "Nano Banana 3",
+    prompt: "make it summer\n\nRegion Hat: make red",
+    aspectRatio: "1:1",
+    resolution: "1K",
+    projectId: "proj-1",
+    folderId: null,
+    referenceImages: [],
+    maskChain: { rootId: "gen-shirt", index: 1, count: 2, previousId: "gen-shirt", tag: "Hat",
+      instruction: "make red", originalPrompt: "make it summer" },
+    imageMask: { baseImage: "/api/media/base.png", regions },
+  };
+  useStore.setState({ items: [item], availableModelIds: ["nano-banana-3"], availabilityAnswered: true, prompt: "" });
+
+  const res = await useStore.getState().cloneToComposer(item.id);
+  assert.equal(res.ok, true);
+  assert.equal(useStore.getState().prompt, "make it summer");
+  assert.deepEqual(useStore.getState().imageMask, { baseImage: "/api/media/base.png", regions });
+
+  useStore.setState({ prompt: "" });
+  assert.equal(useStore.getState().editInComposer(item.id).ok, true);
+  assert.equal(useStore.getState().prompt, "make it summer");
+});

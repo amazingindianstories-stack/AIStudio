@@ -1882,7 +1882,7 @@ export const useStore = create((set, get) => ({
     const item = findItem(get(), id);
     if (!item) return { ok: false, error: "This generation is no longer available." };
     if (isMagnificUpscale(item)) return reopenUpscale(get, set, item);
-    set({ mode: item.kind, prompt: item.prompt });
+    set({ mode: item.kind, prompt: item.maskChain?.originalPrompt ?? item.prompt });
     return { ok: true };
   },
 
@@ -2154,7 +2154,7 @@ export const useStore = create((set, get) => ({
       videoNotes: (item.referenceVideos ?? []).map((ref, i) => ({ ref, name: `Video ${i + 1}` })),
       unavailableReferences: [],
       referenceReorderUndo: null,
-      prompt: item.prompt,
+      prompt: item.maskChain?.originalPrompt ?? item.prompt,
       referenceImages: [],
       referenceKinds: [],
     });
