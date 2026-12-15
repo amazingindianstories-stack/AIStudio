@@ -245,7 +245,7 @@ def _download_layers(data, response, signal, fetcher):
 SEEDREAM_TIMEOUT_SECONDS = 30 * 60
 _DIAGNOSTIC_CODES = {'ambiguous_submission', 'request_deadline', 'response_deadline', 'response_deadline_unavailable',
                      'queue_execution_deadline', 'invalid_provider_endpoint', 'output_download_failed', 'provider_error', 'ModelNotOpen',
-                     'connect_failed', 'dns_capacity_busy'}
+                     'connect_failed', 'dns_capacity_busy', 'dns_failed'}
 
 
 def failure_diagnostic(error, elapsed):
