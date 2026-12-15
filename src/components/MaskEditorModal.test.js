@@ -5,8 +5,13 @@ import { JSDOM } from 'jsdom';
 // React DOM probes browser event support when it loads, so the DOM must exist before it is imported.
 const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost', pretendToBeVisual: true });
 class FakeImage {
-  set src(value) { this.naturalWidth = SIZE; this.naturalHeight = SIZE; this._src = value; setTimeout(() => this.onload?.(), 0); }
+  set src(value) {
+    this.naturalWidth = SIZE; this.naturalHeight = SIZE; this._src = value;
+    this.fill = FakeImage.fills[value];
+    setTimeout(() => this.onload?.(), 0);
+  }
 }
+FakeImage.fills = {};
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement,
   IS_REACT_ACT_ENVIRONMENT: true, Image: FakeImage, MouseEvent: dom.window.MouseEvent, Event: dom.window.Event });
 const React = require('react');
@@ -22,6 +27,9 @@ const SIZE = 512;
 function installFakeCanvas(window) {
   const proto = window.HTMLCanvasElement.prototype;
   const store = new WeakMap();
+  const ops = new WeakMap();
+  window.canvasOps = (canvas) => ops.get(canvas) || [];
+  const log = (canvas, op) => { if (!ops.has(canvas)) ops.set(canvas, []); ops.get(canvas).push(op); };
   const pixels = (canvas) => {
     if (!store.has(canvas)) store.set(canvas, new Uint8ClampedArray(Math.max(1, canvas.width) * Math.max(1, canvas.height) * 4));
     return store.get(canvas);
@@ -46,8 +54,14 @@ function installFakeCanvas(window) {
       },
       getImageData: () => ({ data: new Uint8ClampedArray(pixels(canvas)) }),
       putImageData: (image) => pixels(canvas).set(image.data),
-      clearRect: (x, y, w, h) => paint(x, y, x + w, y + h, 0),
-      drawImage: () => {},
+      clearRect: (x, y, w, h) => { log(canvas, `clear ${x},${y},${w},${h}`); paint(x, y, x + w, y + h, 0); },
+      // An image with a registered fill colour paints that RGBA over the whole canvas, like an uploaded mask PNG.
+      drawImage: (source) => {
+        log(canvas, 'draw');
+        if (!source.fill) return;
+        const data = pixels(canvas);
+        for (let i = 0; i < data.length; i += 4) data.set(source.fill, i);
+      },
     });
   };
   // The exported "PNG" names its painted bounding box so tests can tell which layer a stroke landed on.
@@ -95,7 +109,7 @@ async function withEditor(run) {
     },
     async open(target = { url: '/api/media/base.png' }) {
       await act(async () => { useStore.setState({ maskEditorTarget: target }); });
-      await settle();
+      for (let i = 0; i < 100 && !ui.regionTabs().length; i += 1) await settle();
     },
   };
   try {
@@ -218,4 +232,47 @@ test('reopening a tagged edit restores every region with its tag and instruction
     await ui.click(ui.regionTabs()[1]);
     assert.equal(ui.$('[aria-label="Region instruction"]').value, 'Red');
   });
+});
+
+test('every repaint clears the display first so erased strokes over transparent pixels do not stay tinted', async () => {
+  await withEditor(async (ui) => {
+    await ui.open();
+    const display = ui.$('canvas');
+    await ui.stroke(100, 100);
+    await ui.click(ui.button('Eraser'));
+    await ui.stroke(100, 100);
+    const repaints = dom.window.canvasOps(display).join('|').split(`clear 0,0,${SIZE},${SIZE}`).slice(1);
+    assert.ok(repaints.length >= 3, 'load, paint and erase each repaint from a cleared canvas');
+    for (const repaint of repaints) assert.equal(repaint.split('|').filter(Boolean)[0], 'draw', 'the base image is drawn right after clearing');
+  });
+});
+
+test('an uploaded mask PNG is binarized by luminance, not by its red channel', async () => {
+  const { createObjectURL, revokeObjectURL } = URL;
+  let next = 0;
+  URL.createObjectURL = () => `blob:mask-${next++}`;
+  URL.revokeObjectURL = () => {};
+  const upload = async (ui, rgba) => {
+    FakeImage.fills[`blob:mask-${next}`] = rgba;
+    const input = ui.$('input[type="file"]');
+    Object.defineProperty(input, 'files', { configurable: true, value: [new dom.window.File(['x'], 'mask.png', { type: 'image/png' })] });
+    await act(async () => { input.dispatchEvent(new dom.window.Event('change', { bubbles: true })); });
+    await ui.settle();
+  };
+  try {
+    await withEditor(async (ui) => {
+      await ui.open();
+      await upload(ui, [255, 0, 0, 255]);
+      await ui.click(ui.button('Apply mask'));
+      assert.match(ui.$('[role="alert"]').textContent, /Paint an area in every region/, 'pure red is dark, so nothing is editable');
+      assert.equal(useStore.getState().imageMask, null);
+      await upload(ui, [0, 255, 255, 255]);
+      await ui.click(ui.button('Apply mask'));
+      const { mask } = useStore.getState().imageMask;
+      assert.deepEqual(decode(mask), { minX: 0, maxX: SIZE - 1 }, 'bright cyan is fully editable');
+    });
+  } finally {
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    FakeImage.fills = {};
+  }
 });

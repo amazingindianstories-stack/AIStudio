@@ -64,6 +64,7 @@ export function MaskEditorModal() {
     const display = displayCanvasRef.current;
     if (!display || !baseImageRef.current) return;
     const ctx = display.getContext('2d');
+    ctx.clearRect(0, 0, display.width, display.height);
     ctx.globalAlpha = 1;
     ctx.drawImage(baseImageRef.current, 0, 0, display.width, display.height);
     ctx.globalAlpha = TINT_ALPHA;
@@ -200,6 +201,14 @@ export function MaskEditorModal() {
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, layer.canvas.width, layer.canvas.height);
       ctx.drawImage(img, 0, 0, layer.canvas.width, layer.canvas.height);
+      const pixels = ctx.getImageData(0, 0, layer.canvas.width, layer.canvas.height);
+      const data = pixels.data;
+      for (let i = 0; i < data.length; i += 4) {
+        const value = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114 > 127 ? 255 : 0;
+        data[i] = data[i + 1] = data[i + 2] = value;
+        data[i + 3] = 255;
+      }
+      ctx.putImageData(pixels, 0, 0);
       rebuildTint(layer);
       setHasStrokes(true);
       renderComposite();
