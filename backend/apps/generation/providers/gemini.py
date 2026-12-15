@@ -1,5 +1,6 @@
-"""Gemini image payload and request; a throttled request is reported at once, never retried in place."""
+"""Gemini image payload and request; NB3 unbilled retries use the worker's delayed queue."""
 import json
+import math
 import os
 import re
 from apps.generation.model_registry import model_definition, capability
@@ -88,7 +89,7 @@ def build_parts(assembled, display=None, *, mask_edit=None, task=None, layers=No
     return parts
 
 
-def retry_delay_ms(text):
+def retry_delay_ms(text, *, maximum_ms=60000):
     try:
         details = json.loads(text).get('error', {}).get('details')
         if not isinstance(details, list):
@@ -97,7 +98,10 @@ def retry_delay_ms(text):
             if isinstance(detail.get('@type'), str) and detail['@type'].endswith('RetryInfo'):
                 match = re.fullmatch(r'([0-9.]+)s', str(detail.get('retryDelay', '')))
                 if match:
-                    return min(max(float(match[1]) * 1000, 1000), 60000)
+                    delay = max(float(match[1]) * 1000, 1000)
+                    if not math.isfinite(delay):
+                        return None
+                    return min(delay, maximum_ms) if maximum_ms is not None else delay
     except (ValueError, AttributeError):
         pass
     return None
@@ -169,18 +173,24 @@ def generate_image(input, *, transport=None, env=None, signal=None):
         max_response_bytes=256 * 1024 * 1024 if streaming else MAX_RESPONSE_BYTES)
     signal = signal or Cancellation()
     signal.check()
+    from apps.generation.services import gemini_retry
+    if model == 'gemini-nano-banana-3':
+        gemini_retry.submitting()
     response = transport.request('POST', url,
         headers={'Content-Type': 'application/json', **credentials}, body=body, signal=signal)
     if not response.ok:
         error = ProviderError(f'Gemini image error ({response.status}): {response.text[:400]}', status=response.status,
                               provider_response=provider_errors.capture('gemini', phase='create', status=response.status,
                                                                         body=response.text, headers=response.headers))
-        # No in-request retry: the paid guard allows one POST per job, so a retry could only fail and hide this error
-        # while holding the worker. Fail now with the busy state; the user retries once the limit clears.
         if response.status in UNPROCESSED_STATUSES:
             error.may_have_submitted = False
             error.provider_response['unbilled'] = True
+            error.retry_after_ms = retry_delay_ms(response.text, maximum_ms=None)
+        if model == 'gemini-nano-banana-3':
+            gemini_retry.answered(error.provider_response, response.status)
         raise error
+    if model == 'gemini-nano-banana-3':
+        gemini_retry.answered(provider_errors.capture('gemini', phase='create', status=response.status), response.status)
     result = response.json()
     if streaming:
         result = merge_stream(result)

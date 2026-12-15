@@ -14,7 +14,7 @@ from apps.generation.model_registry import capability
 from apps.generation.models import Generation
 from apps.generation.realtime import publish_best_effort
 from apps.library.services.naming import assign_generation_naming, same_execution_identity
-from . import admission, coordinator, paid_guard, poller
+from . import admission, coordinator, paid_guard, poller, gemini_retry
 from .deadline import Cancellation, QueueExecutionCancelledError, NOT_SENT_MESSAGE
 from . import image_execution
 from .video_execution import submit_video
@@ -91,6 +91,19 @@ def _fenced_completion_update(item,owner,updates):
 
 
 def execute_admitted(item, **kwargs):
+    if gemini_retry.applies(item):
+        signal = kwargs.setdefault('signal', None) or Cancellation()
+        kwargs['signal'] = signal
+        try:
+            attempt = gemini_retry.begin(item, kwargs['owner'], signal)
+        except Exception as error:
+            def refused(*args, _error=error, **values):
+                raise _error
+            return _execute_admitted(item, **{**kwargs, 'image_execute': refused})
+        with gemini_retry.execution(attempt):
+            if paid_guard.enabled():
+                return paid_guard.execute(_execute_admitted, item, **kwargs)
+            return _execute_admitted(item, **kwargs)
     if not paid_guard.enabled():
         return _execute_admitted(item, **kwargs)
     return paid_guard.execute(_execute_admitted, item, **kwargs)
@@ -192,6 +205,17 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
         raise
     except Exception as error:
         signal.shielded = False
+        attempt = getattr(gemini_retry.STATE, 'attempt', None)
+        gemini_retry.failed(attempt, error)
+        due = gemini_retry.schedule(attempt, error, signal)
+        if due is not None:
+            try:
+                current = _fenced_update(expected, owner, {'status': 'queued', 'next_poll_at': due,
+                    'provider_responses': gemini_retry.responses(item), 'updated_at': now_ms()})
+            except LeaseLost:
+                return {'kind': 'raced'}
+            publish_best_effort(current)
+            return {'kind': 'retry_scheduled', 'item': current}
         # An accepted asynchronous task is useful work, even when later
         # candidates, request cancellation, or local storage failed. Only the
         # provider ending that task (error.terminal) settles it as failed.
@@ -226,6 +250,11 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
         failure = {'status': 'failed', 'error': str(error) or {'video': 'Video task creation failed.', 'text': 'Text generation failed.'}.get(item.kind, 'Image generation failed.'),
             'moderation_blocked': getattr(error, 'code', None) == 'moderation', 'completed_at': now_ms(), 'updated_at': now_ms()}
         responses = provider_responses(error, item)
+        if attempt and (attempt.state != 'answered' or not responses):
+            responses = gemini_retry.responses(item) or responses
+        elif not attempt and gemini_retry.applies(item):
+            history = gemini_retry.responses(item)
+            responses = history + [record for record in responses if record not in history]
         if getattr(error, 'code', None) == 'moderation' and portrait_prepare.privacy_rejection(str(error), {'error': {'code': getattr(error, 'upstream_code', '')}}) and portrait_prepare.learn_from_rejection(item):
             failure['error'] = portrait_prepare.REJECTED_MESSAGE     # a face the detector missed is now a portrait; Retry sends it as one
         if item.kind == 'video' and not expected.task_id:
@@ -254,6 +283,8 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
         publish_best_effort(failed)
         return {'kind': 'failed', 'item': failed}
     timestamp = now_ms()
+    if getattr(gemini_retry.STATE, 'attempt', None):
+        updates['provider_responses'] = gemini_retry.responses(item)
     updates['updated_at'] = max(timestamp, expected.updated_at + 1)
     if updates.get('status') == 'succeeded':
         updates['completed_at'] = timestamp

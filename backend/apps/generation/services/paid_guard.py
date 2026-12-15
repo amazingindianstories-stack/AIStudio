@@ -1,4 +1,4 @@
-"""Paid-generation reservation and single-submit guard.
+"""Paid-generation reservation and single-submit guard, with proven-unbilled NB3 retries.
 
 Ported from the production launcher overlay. The database schema it calls
 (``goal4_preview_paid_budget``: ``reserve``/``transition``/``registered`` plus
@@ -240,18 +240,21 @@ def persist_audio(create,fields):
 def claim_attempt(item,contract):
  from django.db import connection
  require(connection.get_autocommit(),'Paid one-shot transition must commit before provider I/O')
+ from . import gemini_retry
+ if gemini_retry.applies(item) and gemini_retry.guarded_retry(item,contract):return True
  with connection.cursor() as cursor:cursor.execute('SELECT goal4_preview_paid_budget.transition(%s,%s,%s,%s)',[item.id,fingerprint(contract),'RESERVED','ATTEMPTING'])
+ return False
 def execute(run,item,**kwargs):
- """executor.execute_admitted: one RESERVED->ATTEMPTING claim, then provider POSTs only inside it."""
+ """executor.execute_admitted: initial reservation claim or a durable unbilled NB3 retry ticket."""
  contract=execution_contract(item);quote=quote_for(contract,configured())
  if getattr(item,'task_id',None):
   # A row holding an accepted task (a Kling image whose poll or download was interrupted) only resumes polling:
   # its one claim was spent on that task, so it runs with no claim and every POST is refused.
   require(not getattr(STATE,'active',None),'Nested paid execution denied')
   return run(item,**kwargs)
- claim_attempt(item,contract)
+ retry=claim_attempt(item,contract)
  require(not getattr(STATE,'active',None),'Nested paid execution denied')
- STATE.active={'id':item.id,'contract':contract,'quote':quote}
+ STATE.active={'id':item.id,'contract':contract,'quote':quote,'unbilled_retry':retry}
  try:return run(item,**kwargs)
  finally:STATE.active=None
 def submit_upscale(run,item,**kwargs):
@@ -310,6 +313,12 @@ def check_request(transport,method,url,body):
    for part in path.split('.'):value=value.get(part) if isinstance(value,dict) else None
    require(type(value) in (int,float) and 0<=value<=maximum,'Missing or excessive priced token/output bound')
   require(connection.get_autocommit(),'Paid submit claim must be durable')
+  if active.pop('unbilled_retry',False):
+   from .gemini_retry import STATE as retry_state
+   attempt=getattr(retry_state,'attempt',None)
+   require(attempt is not None and attempt.generation_id==active['id'] and attempt.state=='submitting',
+           'Durable NB3 POST fence required')
+   return
   with connection.cursor() as cursor:cursor.execute('SELECT goal4_preview_paid_budget.transition(%s,%s,%s,%s)',[active['id'],fingerprint(active['contract']),'ATTEMPTING','SUBMITTING'])
 CANCEL_ENDPOINTS={'DELETE':('byteplus','https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks/','')}
 def vision_task(url,body,action):

@@ -966,6 +966,7 @@ class MigrationTests(TransactionTestCase):
                               ('generation', '0010_generation_output'), ('generation', '0011_generation_agent_run'),
                               ('generation', '0012_generation_agent_run_index'), ('generation', '0013_generation_layers'), ('generation', '0014_generation_media_missing_at'),
                               ('generation', '0015_generation_price_and_cost_records'), ('generation', '0016_generation_price_credit'),
+                              ('generation', '0017_gemini_image_attempt'),
                               ('mcp_auth', '0001_initial')])
             executor.migrate(final)
             row = Generation.objects.get(pk=identifier)

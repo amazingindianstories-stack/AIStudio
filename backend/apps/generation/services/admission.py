@@ -92,7 +92,7 @@ def lane_message(item):
 
 def snapshot(item, *, now, best_of):
     with connection.cursor() as cursor:
-        cursor.execute(SNAPSHOT_SQL, {'kind': item.kind, 'item_id': item.id, 'user_default': PER_USER_DEFAULT, 'user_max': PER_USER_MAX,
+        cursor.execute(SNAPSHOT_SQL, {'kind': item.kind, 'item_id': item.id, 'now': now, 'user_default': PER_USER_DEFAULT, 'user_max': PER_USER_MAX,
             'lane_models': lane_models(item), 'gemini_video_models': gemini_video_models(),
             'non_gemini_image_models': non_gemini_image_models(),
             'created_at': item.created_at, 'best_of': best_of,

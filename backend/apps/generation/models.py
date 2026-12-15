@@ -26,6 +26,24 @@ class GenerationNameOwner(models.Model):
             name='generation_name_owners_name_key')]
 
 
+class GeminiImageAttempt(models.Model):
+    """Durable NB3 POST fence: only a recorded unbilled response permits another attempt."""
+    id = models.UUIDField(primary_key=True, db_default=RandomUUID())
+    generation = models.ForeignKey('Generation', on_delete=models.CASCADE, db_index=False)
+    number = models.PositiveSmallIntegerField()
+    owner = models.TextField()
+    contract_hash = models.TextField()
+    state = models.TextField()
+    created_at = models.BigIntegerField()
+    deadline_at = models.BigIntegerField()
+    retry_at = models.BigIntegerField(null=True)
+    response = models.JSONField(null=True)
+
+    class Meta:
+        db_table = 'gemini_image_attempts'
+        constraints = [models.UniqueConstraint(fields=['generation', 'number'], name='gemini_image_attempt_number_key')]
+
+
 class Generation(models.Model):
     id = models.UUIDField(primary_key=True, db_default=RandomUUID())
     permanent_name = models.TextField(null=True)
