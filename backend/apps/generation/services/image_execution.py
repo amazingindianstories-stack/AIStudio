@@ -379,8 +379,13 @@ def execute_image(item, *, signal, dependencies=None, env=None, on_task=None):
                         candidates.append((path, result['mimeType']))
                         del result
                     except Exception as error:
-                        signal.check()
                         errors.append(error)
+                        try:
+                            signal.check()
+                        except Exception:
+                            if candidates or any(getattr(seen, 'may_have_submitted', True) is not False for seen in errors):
+                                raise
+                            raise error
                 if not candidates:
                     raise errors[0] if errors else RuntimeError('Image generation failed.')
                 cost *= len(candidates)

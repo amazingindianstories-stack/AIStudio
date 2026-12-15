@@ -234,6 +234,34 @@ class RetryTests(TransactionTestCase):
         self.assertEqual(network.call_count, 3, 'the stop refuses the retry before it goes on the wire')
         self.assertTrue(item.url.startswith('/api/media/'))
 
+    def test_a_worker_stop_during_the_first_best_of_candidate_wait_keeps_the_unbilled_busy_failure(self):
+        from threading import Event
+        from .worker import WorkerCancellation
+        item, stop = self.job(), Event()
+        def on_wire(*args, signal=None, **kwargs):
+            admit_request(signal)
+            stop.set()
+            return fixtures.throttle(429)
+        def image(job, **kwargs):
+            deps = Dependencies()
+            deps.assets, deps.pricing = [], []
+            deps.storage = lambda: self.storage
+            deps.assemble = Mock(return_value={'instruction': 'fixture', 'groups': [],
+                                               'judgeFace': {'mimeType': 'image/png', 'data': 'face'}})
+            deps.judge_identity = Mock(return_value=0.9)
+            return execute_image(job, dependencies=deps, **kwargs)
+        with override_settings(VEEVEE_PAID_GUARD=None), patch.object(HttpTransport, '_send', side_effect=on_wire) as network, \
+                patch.object(gemini, 'BUSY_RETRY_BACKOFF_MS', (200, 200, 200)):
+            outcome = executor.process_generation(item.id, owner='worker', image_execute=image, heartbeat=False,
+                                                  env={'GOOGLE_API_KEY': 'fixture'}, signal=WorkerCancellation(stop))
+        item.refresh_from_db()
+        self.assertEqual((outcome['kind'], network.call_count), ('failed', 1))
+        self.assertEqual(generation_item(item)['error'], failure_copy.BUSY + ' Provider code: RESOURCE_EXHAUSTED.')
+        self.assertNotIn('may still have been accepted', item.error)
+        self.assertNotEqual(item.cost_basis, cost_basis.BILLING_UNCONFIRMED)
+        (record,) = item.provider_responses
+        self.assertEqual((record['httpStatus'], record['unbilled']), (429, True))
+
     def test_other_gemini_models_still_fail_fast(self):
         item = self.job(model='Nano Banana Pro')
         sent, _, guard = self.guarded(item, [fixtures.throttle(429), success()])
