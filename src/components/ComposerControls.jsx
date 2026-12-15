@@ -211,7 +211,7 @@ export function SettingsToolbar({ destination = true }) {
             </Chip>
           )}
         >
-          {() => (
+          {(close) => (
             <div className="space-y-3">
               {editExtendApplies && (
                 <div>
@@ -267,7 +267,7 @@ export function SettingsToolbar({ destination = true }) {
                 value={s.resolution}
                 onChange={s.setResolution}
               />
-              <ImageOptionsSettings s={s} />
+              <ImageOptionsSettings s={s} closeSettings={close} />
               {s.mode === "video" && (videoTaskMode === "edit" || inputDrivenVideo) && (
                 <div>
                   <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted">
@@ -694,9 +694,14 @@ function ImageLayerSettings({ s }) {
   );
 }
 
-function ImageMaskSettings({ s }) {
+function ImageMaskSettings({ s, closeSettings }) {
   if (s.mode !== "image" || !supportsMaskEditing(s.model)) return null;
   if (!s.imageMask && !s.referenceImages?.length) return null;
+  // The settings popover sits above every modal; close it so it cannot cover the editor's canvas.
+  const openEditor = (options) => {
+    closeSettings?.({ restoreFocus: false });
+    s.openMaskEditor(options);
+  };
   return (
     <div className="rounded-xl border border-line bg-ink-900/50 p-2.5">
       <div className="flex items-center justify-between gap-2">
@@ -705,7 +710,7 @@ function ImageMaskSettings({ s }) {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => s.openMaskEditor({ url: s.imageMask.baseImage, existingMask: s.imageMask.mask, existingRegions: s.imageMask.regions })}
+              onClick={() => openEditor({ url: s.imageMask.baseImage, existingMask: s.imageMask.mask, existingRegions: s.imageMask.regions })}
               className="flex items-center gap-1 rounded-lg bg-brand/20 px-2 py-1 text-[11px] font-medium text-brand hover:bg-brand/30"
             >
               <Paintbrush className="h-3 w-3" /> Edit mask
@@ -722,7 +727,7 @@ function ImageMaskSettings({ s }) {
         ) : (
           <button
             type="button"
-            onClick={() => s.openMaskEditor({ url: s.referenceImages[0] })}
+            onClick={() => openEditor({ url: s.referenceImages[0] })}
             className="flex items-center gap-1 rounded-lg bg-ink-700 px-2 py-1 text-[11px] font-medium text-white/80 hover:text-white"
           >
             <Paintbrush className="h-3 w-3 text-brand" /> Paint mask on reference
@@ -738,12 +743,12 @@ function ImageMaskSettings({ s }) {
   );
 }
 
-export function ImageOptionsSettings({ s }) {
+export function ImageOptionsSettings({ s, closeSettings }) {
   const { qualities, backgrounds } = imageOptions(s);
   return (
     <>
       <ImageLayerSettings s={s} />
-      <ImageMaskSettings s={s} />
+      <ImageMaskSettings s={s} closeSettings={closeSettings} />
       {qualities.length > 0 && (
         <div>
           <Segment
