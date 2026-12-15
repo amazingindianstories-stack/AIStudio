@@ -326,7 +326,7 @@ export function MaskEditorModal() {
                 setSelected(layersRef.current.length - 1); syncLayers();
               }}>Add region</button>
             <button type="button" disabled={layers.length <= 1} className="ml-auto text-xs text-red-300 disabled:opacity-40"
-              onClick={() => { handlePointerUp(); layersRef.current.splice(selected, 1); setSelected(Math.max(0, selected - 1)); syncLayers(); renderComposite(); }}>
+              onClick={() => { handlePointerUp(); layersRef.current.splice(selected, 1); setSelected(Math.max(0, selected - 1)); setFormError(''); syncLayers(); renderComposite(); }}>
               Delete region
             </button>
           </div>

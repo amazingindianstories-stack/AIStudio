@@ -173,6 +173,7 @@ test('eraser acts on the selected layer, and an emptied layer blocks Apply', asy
     await ui.click(ui.regionTabs()[1]);
     await ui.click(ui.button('Delete region'));
     assert.equal(ui.regionTabs().length, 1);
+    assert.equal(ui.$('[role="alert"]'), null, 'deleting the empty region clears its stale error');
     await ui.click(ui.button('Apply mask'));
     const { regions } = useStore.getState().imageMask;
     assert.equal(regions.length, 1);

@@ -15,10 +15,12 @@ async function signIn(page, context, baseURL) {
   await context.addCookies([{ name: 'veevee_session', value: `${payload}.${signature}`, url: baseURL }]);
   // The composer draft is scoped per project: a reference staged before the default project loads is replaced by that
   // project's draft when the scope switches, so wait for the project-scoped history before staging anything. The first
-  // test of a run pays the dev server's cold compile of `/` (45 s seen on a loaded machine) inside this budget.
-  const projectLoaded = page.waitForResponse((response) => /\/api\/history\?projectId=[0-9a-f-]{36}&/.test(response.url()), { timeout: 120000 });
-  await page.goto('/', { timeout: 120000 });
-  await expect(page.getByRole('button', { name: /Desktop fixture/ })).toBeVisible({ timeout: 60000 });
+  // test of a run pays the dev server's cold compile of `/` (72 s seen on a loaded machine) and Django's cold first
+  // requests (the first project-scoped history took 46 s), so these waits are bounded by the test budget alone
+  // (timeout 0) rather than by separate fixed timers that the cold start can outrun.
+  const projectLoaded = page.waitForResponse((response) => /\/api\/history\?projectId=[0-9a-f-]{36}&/.test(response.url()), { timeout: 0 });
+  await page.goto('/', { timeout: 0 });
+  await expect(page.getByRole('button', { name: /Desktop fixture/ })).toBeVisible({ timeout: 0 });
   await projectLoaded;
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Image', exact: true }).click();
   await page.getByRole('button', { name: /^Model:/ }).click();
@@ -87,8 +89,9 @@ async function openDetails(page, id) {
   await expect(page.getByText('Tagged mask edits')).toBeVisible();
 }
 
-// The first test also pays the dev server cold compile; the full two-step chain has taken 2.9 min on a loaded machine.
-test.setTimeout(300000);
+// The first test also pays the dev server cold compile and Django's cold start (about 2 min on a loaded machine); the
+// full two-step chain has taken 2.9 min on top of that.
+test.setTimeout(480000);
 const NEEDS_FAKE = 'Tagged mask execution runs the real Gemini adapter against the fake provider server (--fake-providers).';
 
 test('Tagged regions submit one paid NB3 edit per tag, in order, each step editing the previous output', async ({ page, context, baseURL }, testInfo) => {
