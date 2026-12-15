@@ -39,22 +39,27 @@ def job(identifier=1):
 
 
 class HeartbeatTests(SimpleTestCase):
-    def run_heartbeat(self, renew, *, ttl_ms=60000, settle=.3):
+    def run_heartbeat(self, renew, *, ttl_ms=60000, settle=.3, until=None):
         signal = Cancellation()
         pool = HeartbeatPool(interval=.01, retry=.01, ttl_ms=ttl_ms)
         with patch.object(pool, '_renew', side_effect=renew), patch.object(heartbeat, 'connections'):
             with LeaseHeartbeat(job(), 'owner', signal, pool=pool):
-                time.sleep(settle)
+                if until is None:
+                    time.sleep(settle)
+                else:
+                    until.wait(10)
         return signal
 
     def test_database_errors_are_retried_not_treated_as_a_lost_lease(self):
-        calls = []
+        calls, renewed_after_errors = [], threading.Event()
         def renew(registrations):
             calls.append(True)
             if len(calls) <= 3:
                 raise OperationalError('FATAL: sorry, too many clients already')
+            if len(calls) > 4:
+                renewed_after_errors.set()
             return []
-        signal = self.run_heartbeat(renew)
+        signal = self.run_heartbeat(renew, until=renewed_after_errors)
         self.assertGreater(len(calls), 4)
         self.assertFalse(signal.cancelled.is_set())
 
