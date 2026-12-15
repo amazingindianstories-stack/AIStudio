@@ -114,7 +114,7 @@ class AdmissionRefused(Exception):
         self.error = error
 
 
-def submit_generation(actor, kind, body, *, idempotency_key=None, origin=None, admit=None):
+def submit_generation(actor, kind, body, *, idempotency_key=None, origin=None, admit=None, thread_parent=None):
     """Queue an image or video generation for ``actor`` and return its public item.
 
     ``idempotency_key`` is the client's raw key: a repeat with the same key and values returns the first
@@ -124,6 +124,12 @@ def submit_generation(actor, kind, body, *, idempotency_key=None, origin=None, a
     """
     submitted = copy.deepcopy(body)
     data, item = validated_generation(actor, kind, body)
+    if thread_parent is not None:
+        item.update(imageThreadId=str(thread_parent.image_thread_id), imageParentId=str(thread_parent.id))
+        from ..providers.nb3_interactions import followup_session
+        item['submissionInput'].update(followup_session(thread_parent, item.get('resolution'),
+                                                        item['submissionInput'].get('generationOptions') or {}),
+                                       threadParentId=str(thread_parent.id), threadId=str(thread_parent.image_thread_id))
     key = receipt_key(idempotency_key, actor.id)
     identifier, now = uuid.uuid4(), now_ms()
     try:

@@ -424,3 +424,90 @@ class ImageExecutionTests(TestCase):
         self.item.created_via = 'board'
         self.execute()
         self.assertEqual(self.deps.assemble.call_args.args[3], {'aspectRatio': '1:1', 'referenceUse': 'board'})
+
+
+class NB3SessionExecutionTests(TestCase):
+    setUp = ImageExecutionTests.setUp
+    execute = ImageExecutionTests.execute
+    stored = ImageExecutionTests.stored
+
+    def session(self):
+        self.item.model = 'Nano Banana 3'
+        self.item.image_parent_id = None
+        self.item.image_thread_id = 'thread'
+        self.item.submission_input = {'interactionSession': True, 'generationOptions': {'thinkingLevel': 'HIGH'}}
+        self.deps.interaction_create = Mock(return_value={'id': 'native-turn', 'created': '2026-12-14T12:00:00Z'})
+        self.deps.interaction_retrieve = Mock(return_value={'status': 'completed', 'steps': [
+            {'type': 'model_output', 'content': [{'type': 'image', 'mime_type': 'image/png', 'data': base64.b64encode(png()).decode()}]}]})
+
+    def test_session_receipt_precedes_poll_and_preserves_master_bytes(self):
+        self.session()
+        events = []
+        def receipt(task_id, **metadata):
+            events.append(task_id)
+            self.assertEqual(metadata['interaction_expires_at'], 1797854400000)
+        def retrieve(*args, **kwargs):
+            self.assertEqual(events, ['native-turn'])
+            return {'status': 'completed', 'steps': [{'type': 'model_output', 'content': [
+                {'type': 'image', 'mime_type': 'image/png', 'data': base64.b64encode(png()).decode()}]}]}
+        self.deps.interaction_retrieve.side_effect = retrieve
+        self.assertEqual(self.execute(on_task=receipt)['status'], 'succeeded')
+        self.deps.interaction_create.assert_called_once()
+        self.deps.gemini_generate.assert_not_called()
+        self.assertEqual(self.stored(), png())
+
+    def test_completed_session_records_its_measured_retrieval_size(self):
+        self.session()
+        self.item.task_id = 'accepted'
+        self.deps.interaction_retrieve.return_value = {**self.deps.interaction_retrieve.return_value, 'responseBytes': 178_000_000}
+        self.assertEqual(self.execute()['provider_usage'], {'interactionBytes': 178_000_000})
+
+    def test_resuming_accepted_interaction_never_submits_or_reassembles_references(self):
+        self.session()
+        self.item.task_id = 'already-accepted'
+        self.assertEqual(self.execute()['status'], 'succeeded')
+        self.deps.interaction_create.assert_not_called()
+        self.deps.assemble.assert_not_called()
+        self.deps.interaction_retrieve.assert_called_once_with('already-accepted', signal=self.signal, env={})
+
+    def test_followup_chains_or_sends_the_parent_image_as_admitted(self):
+        self.session()
+        self.item.image_parent_id = 'parent'
+        url = self.storage.upload_buffer(png(), 'generations/parent/chosen.png', 'png')
+        parent = SimpleNamespace(task_id='parent-turn', url=url, submission_input={'interactionSession': True})
+        payloads = []
+        for admitted in ({'interactionSession': True}, {'interactionSession': True, 'threadSeed': True},
+                         {'interactionSession': False, 'threadSeed': True}):
+            self.item.submission_input = {**admitted, 'threadParentId': 'parent', 'generationOptions': {}}
+            self.deps.interaction_create.reset_mock()
+            self.deps.gemini_generate.reset_mock()
+            with patch('apps.generation.services.image_threads.parent_for_execution', return_value=parent):
+                self.assertEqual(self.execute(on_task=lambda *args, **kwargs: None)['status'], 'succeeded')
+            sent = self.deps.interaction_create if admitted['interactionSession'] else self.deps.gemini_generate
+            sent.assert_called_once()
+            payloads.append(sent.call_args.args[0])
+        self.deps.assemble.assert_not_called()
+        self.assertEqual((payloads[0]['previousInteractionId'], payloads[0]['mediaParts']), ('parent-turn', []))
+        for payload in payloads[1:]:
+            self.assertNotIn('previousInteractionId', payload)
+            self.assertEqual(base64.b64decode(payload['mediaParts'][0]['inlineData']['data']), png())
+            self.assertEqual(payload['assembled'], {'groups': [], 'instruction': 'Original prompt'})
+
+    def test_direct_upscale_stays_single_turn(self):
+        self.session()
+        self.item.submission_input = {'task': 'UPSCALE'}
+        self.item.reference_images = [self.storage.upload_buffer(png(), 'generations/source/source.png', 'png')]
+        self.assertEqual(self.execute()['status'], 'succeeded')
+        self.deps.interaction_create.assert_not_called()
+        self.assertEqual(self.deps.gemini_generate.call_args.args[0]['task'], 'UPSCALE')
+
+    def test_running_interaction_defers_and_cancelled_interaction_settles(self):
+        self.session()
+        self.item.task_id = 'accepted'
+        self.deps.interaction_retrieve.return_value = {'status': 'in_progress'}
+        with self.assertRaises(ProviderError) as error:
+            self.execute()
+        self.assertEqual(error.exception.code, 'task_pending')
+        self.deps.interaction_retrieve.return_value = {'status': 'cancelled'}
+        self.assertEqual(self.execute()['status'], 'cancelled')
+        self.deps.interaction_create.assert_not_called()

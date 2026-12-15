@@ -21,6 +21,7 @@ def eligible():
     queued = Q(status='queued',kind__in=('image','video','text')) & owned
     asynchronous_image = Q(kind='image',model__in=('Kling Image 3.0','Kling Image 2.1',
         'Higgsfield Nano Banana Pro','Higgsfield Soul')) & accepted
+    asynchronous_image |= Q(kind='image', submission_input__interactionSession=True) & accepted
     running = ((Q(kind='video') | Q(model__startswith='Magnific ')) & (owned | accepted)) | asynchronous_image
     from .audio_submission import queued_audio
     return queued | (Q(status='running') & running) | queued_audio()
@@ -128,7 +129,7 @@ def persist_provider_receipt(item, owner, updates):
     receipt chain. Other outcome writes keep their stricter version fence.
     """
     allowed={'task_id','candidate_task_ids','submitted_at','next_poll_at',
-        'updated_at','cost_cents','provider_status'}
+        'updated_at','cost_cents','provider_status','interaction_expires_at'}
     if not owner or set(updates)-allowed or not updates.get('task_id') or 'submitted_at' not in updates:
         raise ValueError('Unexpected provider receipt fields.')
     with transaction.atomic():

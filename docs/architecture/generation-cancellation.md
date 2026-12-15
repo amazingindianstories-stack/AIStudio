@@ -6,11 +6,15 @@ server's `canCancel` capability and the existing confirmation dialog. No
 unsupported provider is stopped locally while its remote paid work continues.
 
 Supported adapters are registered in `generation/services/cancellation.py`:
-ModelArk Seedance queued tasks, Gemini Developer API background interactions
-and BytePlus Vision OmniHuman 2.0 queued (`in_queue`) tasks. OmniHuman uses its
+ModelArk Seedance queued tasks, Vertex Interactions background interactions
+(Gemini Omni Flash 1.2 video and Nano Banana 3 image-session turns) and BytePlus
+Vision OmniHuman 2.0 queued (`in_queue`) tasks. OmniHuman uses its
 signed `CVCancelTask` operation with fixed service `cv` and region
 `ap-singapore-1`, and its `canceled` query result normalizes to `cancelled`.
-Vertex is excluded until its official cancellation contract is verified.
+A Nano Banana 3 session turn has no status query in the API process: its
+retrieval returns the whole chained session, so the API sends only the cancel
+and the generation worker's poll confirms the outcome
+([nano-banana-3.md](../providers/nano-banana-3.md#stateful-image-refinement)).
 Higgsfield's hosted OAuth MCP is distinct from its REST request API and has no
 verified cancel contract.
 
@@ -18,8 +22,11 @@ With `VEEVEE_PAID_GUARD` set, the guard allows exactly three cancel requests
 outside a submission claim: DELETE of the ModelArk task URL and POST of the
 Interactions `/{id}/cancel` URL, each without a body, and the OmniHuman
 `CVCancelTask` POST with exactly a `{req_key, task_id}` body. Each is allowed
-only for the task of a queued or running generation of that provider whose
-cancellation is `requested`. Every other non-GET request stays refused.
+only for the task of a queued or running generation of that provider (a Nano
+Banana 3 session turn counts as Interactions) whose cancellation is `requested`.
+The guard also allows a bodiless DELETE of an Interactions URL whose id is a
+stored Nano Banana 3 session receipt, used by thread and history deletion; it
+cannot create paid work. Every other non-GET request stays refused.
 
 Cancellation claims the existing worker lease before provider I/O. Local queued
 work can settle immediately only while the same claim excludes submission and
@@ -89,7 +96,7 @@ Checked 2026-10-25, including persisted historical models.
 | --- | --- | --- | --- | --- |
 | Gemini / Nano Banana Pro | None in [generateContent](https://ai.google.dev/api/generate-content) | None documented | N/A - no supported cancellation | No Cancel |
 | Gemini / Nano Banana 2.1 | None in [generateContent](https://ai.google.dev/api/generate-content) | None documented | N/A - no supported cancellation | No Cancel |
-| Gemini / Nano Banana 3 | None in [generateContent](https://ai.google.dev/api/generate-content) (checked 2026-12-11) | None documented; one synchronous request | N/A - no supported cancellation | No Cancel |
+| Gemini / Nano Banana 3 | Image-session turns: POST `aiplatform.googleapis.com/v1beta1/projects/{project}/locations/global/interactions/{id}/cancel`; single-turn requests: none in [generateContent](https://ai.google.dev/api/generate-content) (checked 2026-12-14) | Session turns: running background interactions; single-turn: none documented, one synchronous request | Session turns: unspecified; retain estimate, mark billing unconfirmed (decision 002) | Session turns: cancelling until the generation worker's poll confirms the terminal state; single-turn: No Cancel |
 | Gemini / Nano Banana 2 (unoffered) | None in [generateContent](https://ai.google.dev/api/generate-content) | None documented | N/A - no supported cancellation | No Cancel |
 | Seedream / Seedream 5.0 Pro / Seedream 5.5 | None in [image generations](https://docs.byteplus.com/en/docs/modelark/image-generation-api) | None documented | N/A - no supported cancellation | No Cancel |
 | Kling / Kling Image 3.0 | None in [image generation reference](https://kling.ai/document-api/api/image/3-0-omni) | None documented | N/A - no supported cancellation | No Cancel; submitted / processing / succeed / failed lifecycle |

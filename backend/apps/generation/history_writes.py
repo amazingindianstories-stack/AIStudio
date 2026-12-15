@@ -5,6 +5,7 @@ references and finalized exports can still point at the immutable media master.
 """
 from django.core.exceptions import ValidationError
 from django.db import DataError, transaction
+from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
@@ -19,6 +20,7 @@ from .cost_basis import item_price
 from .model_registry import provider_model_id
 from .models import DeletedGenerationCost, Generation
 from .serialization import generation_item
+from .services.submission import Refused
 
 
 def unhandled_contract_error():
@@ -66,6 +68,14 @@ def keep_cost(item, actor_id):
         deleted_at=now_ms(), deleted_by=actor_id)
 
 
+def deletion_detail(item):
+    return {'id': str(item.id), 'kind': item.kind, 'model': item.model,
+        'prompt': item.prompt.encode('utf-16-le', errors='surrogatepass')[:240].decode('utf-16-le', errors='surrogatepass'),
+        'ownerId': str(item.user_id) if item.user_id else None,
+        'costCents': item.cost_cents, 'priceCents': item_price(item), 'costBasis': item.cost_basis,
+        'resolution': item.resolution, 'duration': item.duration, 'taskId': item.task_id}
+
+
 def history_mutation(request, user):
     try:
         if request.method == 'PATCH':
@@ -85,25 +95,30 @@ def history_mutation(request, user):
         identifier = identifier[0] if identifier else None
         if not identifier:
             return Response({'error': 'Missing id.'}, status=400)
+        from .services.image_threads import lock_thread, remove_provider_data
         with transaction.atomic():
+            thread = Generation.objects.filter(pk=identifier).values_list('image_thread_id', flat=True).first()
+            if thread:
+                lock_thread(thread)
             item = Generation.objects.select_for_update().filter(pk=identifier).first()
             if not item:
                 return Response({'error': 'Not found.'}, status=404)
             # History deletion is not a provider cancellation/reconciliation
             # protocol. Keep active or ambiguous paid-work evidence durable.
-            if item.status in ('queued','running','pending') or item.provider_status in (
-                    'SUBMISSION_PENDING','SUBMISSION_UNCERTAIN'):
+            # A thread's turns execute against their parent, so any active turn holds every row in its thread.
+            scope = Generation.objects.filter(image_thread_id=thread) if thread else Generation.objects.filter(pk=item.pk)
+            if scope.filter(Q(status__in=('queued','running','pending')) | Q(provider_status__in=(
+                    'SUBMISSION_PENDING','SUBMISSION_UNCERTAIN'))).exists():
                 return Response({'error':'GENERATION_REQUIRES_RECONCILIATION',
                     'message':'Active or uncertain generation work must finish or be reconciled before deletion.'},status=409)
-            detail = {'id': identifier, 'kind': item.kind, 'model': item.model,
-                'prompt': item.prompt.encode('utf-16-le', errors='surrogatepass')[:240].decode('utf-16-le', errors='surrogatepass'),
-                'ownerId': str(item.user_id) if item.user_id else None,
-                'costCents': item.cost_cents, 'priceCents': item_price(item), 'costBasis': item.cost_basis,
-                'resolution': item.resolution, 'duration': item.duration, 'taskId': item.task_id}
+            detail = deletion_detail(item)
+            remove_provider_data(item)
             keep_cost(item, user.id)
             item.delete()
             log_activity(user.id, 'delete', detail)
         return Response({'ok': True})
+    except Refused as refused:
+        return Response(refused.body, status=refused.status)
     except (ValidationError, DataError, OrganizationError, ValueError):
         return unhandled_contract_error()
 
