@@ -1,4 +1,3 @@
-import json
 import uuid
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -450,7 +449,6 @@ class ImageThreadHTTPTests(TransactionTestCase):
         self.assertEqual(quote['provider_payload_allowed_values']['previous_interaction_id'], [None])
 
     def test_worker_persists_session_receipt_and_resumes_without_a_second_create(self):
-        from apps.admin_dashboard.tests import UID
         from .services import executor, image_execution
         self.cookie()
         first = self.client.post('/api/generate/image', {'model': 'Nano Banana 3', 'prompt': 'A teapot',
