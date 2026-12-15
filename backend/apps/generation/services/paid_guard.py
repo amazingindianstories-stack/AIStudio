@@ -48,6 +48,20 @@ def quote_for(contract,config):
    # Each Gemini image model is pinned to its own generateContent endpoint (registry model code).
    from apps.generation.providers import gemini
    endpoint=gemini.endpoint(contract['model'], streaming=contract.get('resolution')=='8K') if provider=='gemini' else 'https://ark.ap-southeast.bytepluses.com/api/v3/images/generations'
+   if (contract.get('submission_input') or {}).get('interactionSession'):
+    from apps.generation.providers import omni
+    require(definition.get('id')=='nano-banana-3','Only NB3 image sessions authorized')
+    session=contract.get('submission_input') or {}
+    previous={'previous_interaction_id':[None]}
+    if session.get('threadParentId'):
+     from apps.generation.models import Generation
+     parent=Generation.objects.filter(pk=session['threadParentId'],user_id=contract['user_id'],image_thread_id=session.get('threadId')).first()
+     require(parent is not None and (session.get('threadSeed') or parent.task_id),'Missing authorized parent interaction')
+     previous={'previous_interaction_id':[None if session.get('threadSeed') else parent.task_id]}
+    return {'maximum_cents':0,'pricing_status':'UNLIMITED_NEW_JOB_REGISTRATION_NOT_PRICE_GATE',
+     'allowed_paid_endpoints':[omni.build_endpoint()],
+     'provider_payload_allowed_values':{'model':['gemini-nano-banana-3'],'background':[True],'store':[True],
+      'response_format.0.type':['image'],'response_format.0.delivery':['inline'],**previous}}
    return {'maximum_cents':0,'pricing_status':'UNLIMITED_NEW_JOB_REGISTRATION_NOT_PRICE_GATE','allowed_paid_endpoints':[endpoint],'provider_payload_allowed_values':{}}
   if contract['kind']=='video' and provider=='omnihuman':
    return omnihuman_quote(contract)
@@ -285,6 +299,7 @@ def check_request(transport,method,url,body):
  # not generation and each enforces its own exact endpoint/payload allowlist.
  if getattr(transport,'paid_guard_exempt',False) is True:return
  if cancel_allowed(method.upper(),url,body):return
+ if interaction_delete_allowed(method.upper(),url,body):return
  # Vision query is a read-only POST, with an exact action and body contract. Never exempt its submit transport.
  from apps.generation.providers import omnihuman
  if method.upper()=='POST' and vision_task(url,body,omnihuman.QUERY):return
@@ -338,7 +353,7 @@ def cancel_allowed(method,url,body=None):
   if prefix+quote(task_id,safe='')+suffix!=url:return False
  if not task_id:return False
  rows=Generation.objects.filter(status__in=ACTIVE,cancellation_state='requested').filter(Q(task_id=task_id)|Q(candidate_task_ids__contains=[task_id]))
- return any(provider_for(row)==provider for row in rows)
+ return any(provider_for(row)==provider or (provider=='omni' and provider_for(row)=='nb3') for row in rows)
 def wrap_wsgi(application):
  def guarded(environ,start_response):
   STATE.api_error=None;captured={}
@@ -349,3 +364,17 @@ def wrap_wsgi(application):
    data=json.dumps({'error':STATE.api_error,'code':'PREVIEW_PAID_BUDGET_HOLD'}).encode();start_response('409 Conflict',[('Content-Type','application/json'),('Content-Length',str(len(data))),('Cache-Control','no-store')]);return [data]
   start_response(captured['status'],captured['headers'],captured.get('exc_info'));return result
  return guarded
+
+
+def interaction_delete_allowed(method,url,body):
+ """Exact stored NB3 receipts only. This operation cannot create paid work."""
+ if method!='DELETE' or body is not None:return False
+ from urllib.parse import quote
+ from apps.generation.providers import omni,nb3_interactions
+ from apps.generation.models import Generation
+ prefix=omni.build_endpoint()+'/'
+ if not url.startswith(prefix):return False
+ from urllib.parse import unquote
+ task_id=unquote(url[len(prefix):])
+ if not task_id or prefix+quote(task_id,safe='')!=url:return False
+ return any(nb3_interactions.uses_session(row) for row in Generation.objects.filter(task_id=task_id))

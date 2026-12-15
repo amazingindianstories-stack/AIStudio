@@ -67,7 +67,7 @@ def agent_transcription(method,path):
 DEPTH_POST_ROUTES=frozenset(('/api/generate/depth','/api/worker/depth/claim','/api/worker/depth/heartbeat','/api/worker/depth/progress','/api/worker/depth/upload-url','/api/worker/depth/complete'))
 # Response-header waits beyond the default 25 s: enqueue may normalize large references, transcription
 # waits for its worker result (Django answers 504 itself after 120 s).
-LONG_POSTS={'/api/generate/cancel':55,'/api/generate/image':120,'/api/generate/video':120,'/api/audio/transcribe':125}
+LONG_POSTS={'/api/generate/cancel':55,'/api/generate/image':120,'/api/generate/image/follow-up':120,'/api/generate/video':120,'/api/audio/transcribe':125}
 # Upstream (port, readiness path) per mode. An MCP tool call holds at most 45 s, so its answer arrives within 55 s.
 UPSTREAMS={'api':(18080,'/api/health'),'mcp':(18082,'/healthz')}
 MCP_WAIT=55
@@ -94,6 +94,10 @@ def allowed(method,path,paid_initial_routes=False,new_exports=False,magnific_ups
     if method=='POST' and path=='/api/generate/cancel':return True
     if paid_initial_routes and method=='POST' and path in ('/api/generate/image','/api/generate/video','/api/generate/video/finalize'):return True
     if paid_initial_routes and magnific_upscale and method=='POST' and path=='/api/generate/upscale':return True
+    # NB3 image threads: reads, deletion and quotes create no provider work; a follow-up submission is a paid initial route.
+    if method in ('GET','HEAD','DELETE') and path=='/api/generate/image/thread':return True
+    if method=='POST' and path=='/api/generate/image/follow-up/quote':return True
+    if paid_initial_routes and method=='POST' and path=='/api/generate/image/follow-up':return True
     # Audio transcription: the paid guard registers the job and claims its one Gemini call in the worker.
     if paid_initial_routes and method=='POST' and path=='/api/audio/transcribe':return True
     if method=='POST' and AGENT_RUN_PAID.fullmatch(path):return paid_initial_routes

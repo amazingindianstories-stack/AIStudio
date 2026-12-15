@@ -2,6 +2,8 @@
 
 The registry is deliberately small: adapters must expose both a cancel operation
 and a status query using the same credentials/task identifiers as submission.
+NB3 has no status query here: its retrieval returns the whole chained session,
+so only the generation worker, which already polls it, observes the outcome.
 
 A caller without provider credentials (the MCP service) passes ``defer=True``:
 a job with a provider task is then marked ``pending`` and the generation worker,
@@ -17,7 +19,7 @@ from apps.common.leases import now_ms
 from apps.generation import cost_basis
 from apps.generation.models import Generation
 from apps.generation.model_registry import model_definition
-from apps.generation.providers import omni, omnihuman, seedance
+from apps.generation.providers import omni, omnihuman, seedance, nb3_interactions
 from apps.generation.realtime import publish_best_effort
 from . import coordinator
 from .deadline import Cancellation
@@ -28,7 +30,7 @@ PENDING = 'pending'   # asked by a caller without provider credentials; the gene
 DEFERRED = 'Cancellation requested. Veevee is asking the provider to stop this generation.'
 COST_UNCONFIRMED = cost_basis.CANCELLED_BILLING_UNCONFIRMED
 COST_UNSUBMITTED = cost_basis.CANCELLED_BEFORE_SUBMISSION
-ADAPTERS = {'byteplus': (seedance.get_video_task, seedance.cancel_video_task),
+ADAPTERS = {'nb3': (None, nb3_interactions.cancel), 'byteplus': (seedance.get_video_task, seedance.cancel_video_task),
             'omni': (omni.get_cancel_status, omni.cancel_video_task),
             'omnihuman': (omnihuman.get_video_task, omnihuman.cancel_video_task)}
 
@@ -40,6 +42,8 @@ class CancelError(Exception):
 
 
 def provider_for(item, env=None):
+    if item.kind == 'image' and nb3_interactions.uses_session(item):
+        return 'nb3'
     provider = (model_definition(item.model) or {}).get('provider')
     if provider == 'omni' and item.task_id and (model_definition(item.model) or {}).get('interactionsBackend') == 'gemini':
         return None  # Historical Gemini API interaction ids must never be sent to Vertex.
@@ -54,7 +58,7 @@ def can_cancel(item, env=None):
     if not item.task_id:
         return item.status == 'queued'
     provider = provider_for(item, env)
-    return provider == 'omni' or item.provider_status not in ('running', 'generating', 'done', 'succeeded', 'completed')
+    return provider in ('omni', 'nb3') or item.provider_status not in ('running', 'generating', 'done', 'succeeded', 'completed')
 
 
 def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=None, defer=False):
@@ -119,14 +123,15 @@ def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=Non
                 'completed_at': now_ms(), 'updated_at': now_ms(), 'cost_basis': COST_UNCONFIRMED,
                 'next_poll_at': None}, owner=owner)
         else:
-            get_status, cancel = adapters[provider_for(item, env)]
+            provider = provider_for(item, env)
+            get_status, cancel = adapters[provider]
             signal = Cancellation(45000)
             tasks = [item.task_id, *(item.candidate_task_ids or [])]
             for task_id in tasks:
-                result = get_status(task_id, signal=signal)
-                if result['status'] in ('succeeded', 'failed', 'cancelled'):
+                result = None if provider == 'nb3' else get_status(task_id, signal=signal)
+                if result and result['status'] in ('succeeded', 'failed', 'cancelled'):
                     continue
-                if provider_for(item, env) != 'omni' and result['status'] != 'queued':
+                if result and provider != 'omni' and result['status'] != 'queued':
                     refused, message = True, 'The provider has started this task and can no longer cancel it. It will continue normally.'
                     continue
                 attempted = True
@@ -140,10 +145,9 @@ def cancel_generation(identifier, actor, *, env=None, adapters=None, advance=Non
                 accepted += 1
             if not attempted and not refused:
                 finished, message = True, 'The generation already finished at the provider. Its result is being saved.'
-            if accepted == len(tasks):
+            if accepted == len(tasks) and provider != 'nb3':
                 # Polling, rather than the cancel HTTP response, owns terminal state.
-                current = Generation.objects.get(pk=item.id)
-                advance(current, owner=owner, signal=signal)
+                advance(Generation.objects.get(pk=item.id), owner=owner, signal=signal)
     except Exception:
         if attempted:
             state = 'uncertain'

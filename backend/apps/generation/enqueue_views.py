@@ -116,3 +116,32 @@ def upscale_status(request):
             return no_store(request,generation_item(row))
     except Exception:
         return failure()
+
+
+def thread_reply(request, act):
+    response = respond(request, act, {'error': 'Unable to continue this image session.'})
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@node_route(['GET', 'DELETE'])
+def image_thread(request):
+    from .services import image_threads
+    user = lookup(request)
+    if user is None:
+        return reply(request, {'error': 'UNAUTHENTICATED'}, 401)
+    operation = image_threads.read_thread if request.method in ('GET', 'HEAD') else image_threads.delete_thread
+    return thread_reply(request, lambda: operation(user, request.query_params.get('id')))
+
+
+@node_route(['POST'])
+def image_followup(request, quote=False):
+    from .services import image_threads
+    user = lookup(request)
+    if user is None:
+        return reply(request, {'error': 'UNAUTHENTICATED'}, 401)
+    def act():
+        data = json_body(request)
+        return image_threads.followup(user, data.get('parentId'), data.get('prompt'), quote=quote,
+                                      idempotency_key=request.headers.get('idempotency-key'))
+    return thread_reply(request, act)

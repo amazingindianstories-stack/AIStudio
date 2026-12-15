@@ -5,8 +5,8 @@ from django.test import SimpleTestCase, override_settings
 from apps.assets import managed_pool
 from . import failure_copy as copy
 from .image_limits import SEEDANCE_MESSAGE, SIZE_TAIL, WORKER_TAIL, seedance_message
-from .providers import kling, seedance, seedream
-from .services import portrait_prepare, video_execution
+from .providers import kling, nb3_interactions, seedance, seedream
+from .services import image_threads, portrait_prepare, video_execution
 
 FORBIDDEN = ('arn:', 'amazonaws', 'googleapis', 'asset-20', 'ep-2', 'Request id', 'sk-', 'private-fixture', 'BytePlus', 'users')
 
@@ -100,6 +100,11 @@ class FailureCopyTests(SimpleTestCase):
         ):
             with self.subTest(message=message[:60]):
                 self.assertEqual(copy.public_message(row(), message), message)
+
+    def test_image_session_failures_are_shown_verbatim(self):
+        for message in (image_threads.SESSION_EXPIRED, nb3_interactions.SESSION_TOO_LARGE, nb3_interactions.SESSION_RESEED):
+            with self.subTest(message=message):
+                self.assertEqual(copy.public_message(row('image', 'Nano Banana 3'), message), message)
 
     def test_no_public_message_names_the_provider_company(self):
         exact, _ = copy._curated()

@@ -123,7 +123,7 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
     unit_cost = (item.cost_cents or 0) / count
     accepted = []
 
-    def on_task(task_id, index=0, requested_count=1):
+    def on_task(task_id, index=0, requested_count=1, *, interaction_expires_at=None):
         nonlocal expected
         if not isinstance(task_id, str) or not task_id:
             raise ValueError('Provider returned an invalid task receipt.')
@@ -133,6 +133,8 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
         update = {'task_id': accepted[0], 'candidate_task_ids': accepted[1:] if requested_count > 1 else None,
             'submitted_at': timestamp, 'next_poll_at': timestamp + 5000,
             'updated_at': max(timestamp, expected.updated_at + 1)}
+        if interaction_expires_at is not None:
+            update['interaction_expires_at'] = interaction_expires_at
         if item.kind == 'video':
             update['provider_status'] = None      # the receipt ends SUBMISSION_PENDING; the poller owns the status from here
             update['cost_cents'] = math.floor(unit_cost * len(accepted) + .5)
@@ -201,7 +203,9 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
             # the provider never settles ends as failed instead of pinning worker slots; the task id stays for inspection.
             deferrals = (expected.poll_error_count or 0) + (1 if getattr(error, 'code', None) == 'task_pending' else 0)
             age = now_ms() - (expected.submitted_at or expected.created_at or now_ms())
-            if age > image_execution.TASK_GIVE_UP_MS or deferrals >= image_execution.TASK_MAX_DEFERRALS:
+            from apps.generation.providers.nb3_interactions import uses_session
+            # Native background turns poll once per visit; other adapters wait up to ten minutes per deferral.
+            if age > image_execution.TASK_GIVE_UP_MS or (not uses_session(item) and deferrals >= image_execution.TASK_MAX_DEFERRALS):
                 timestamp = now_ms()
                 try:
                     failed = _fenced_update(expected, owner, {'status': 'failed', 'error': image_execution.TASK_ABANDONED,
@@ -224,7 +228,8 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
                           event='generation_execution_deferred')
             return {'kind': 'pending', 'item': current}
         failure = {'status': 'failed', 'error': str(error) or {'video': 'Video task creation failed.', 'text': 'Text generation failed.'}.get(item.kind, 'Image generation failed.'),
-            'moderation_blocked': getattr(error, 'code', None) == 'moderation', 'completed_at': now_ms(), 'updated_at': now_ms()}
+            'moderation_blocked': getattr(error, 'code', None) == 'moderation', 'cancellation_state': None,
+            'completed_at': now_ms(), 'updated_at': now_ms()}
         responses = provider_responses(error, item)
         if getattr(error, 'code', None) == 'moderation' and portrait_prepare.privacy_rejection(str(error), {'error': {'code': getattr(error, 'upstream_code', '')}}) and portrait_prepare.learn_from_rejection(item):
             failure['error'] = portrait_prepare.REJECTED_MESSAGE     # a face the detector missed is now a portrait; Retry sends it as one
@@ -242,6 +247,11 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
             responses = [*responses, {'uncertainSubmission': True, 'errorType': type(error).__name__, 'recordedAt': now_ms()}]
         if responses:
             failure['provider_responses'] = responses
+        if terminal and getattr(error, 'code', None) == 'response_too_large' and item.kind == 'image':
+            from apps.generation.providers import nb3_interactions
+            from . import image_threads
+            if nb3_interactions.uses_session(item) and image_threads.record_oversize(item):
+                failure['error'] = nb3_interactions.SESSION_RESEED
         failure.update(failure_cost(item, error, signal, terminal=terminal))
         try:
             failed = _fenced_update(expected, owner, failure)
@@ -255,8 +265,12 @@ def _execute_admitted(item, *, owner, signal=None, image_execute=None, video_sub
         return {'kind': 'failed', 'item': failed}
     timestamp = now_ms()
     updates['updated_at'] = max(timestamp, expected.updated_at + 1)
-    if updates.get('status') == 'succeeded':
-        updates['completed_at'] = timestamp
+    if updates.get('status') == 'cancelled':
+        updates.update(completed_at=timestamp, next_poll_at=None)
+    elif updates.get('status') in ('succeeded', 'failed'):
+        updates.setdefault('cancellation_state', None)
+        if updates.get('status') == 'succeeded':
+            updates['completed_at'] = timestamp
     for attempt in range(3):
         try:
             current=_persist_completion(expected,owner,updates,timestamp)
