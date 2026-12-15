@@ -10,7 +10,7 @@ from apps.projects import visibility
 from apps.generation.services.submission import Refused
 from .auth import worker_authorized
 from . import depth
-from .depth_submission import DEPTH_QUEUE_LIMIT, ENCODERS, finished_upload, submit_depth  # noqa: F401 (re-exported)
+from .depth_submission import ENCODERS, submit_depth
 
 
 def cut(value, limit):
