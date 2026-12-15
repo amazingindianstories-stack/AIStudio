@@ -141,8 +141,11 @@ def global_spent_cents(*, now=None):
 
 
 def active_jobs(user_id):
+    """Queued or running agent jobs. Depth maps are left out: they cannot be cancelled and wait for the single GPU
+    worker, and ``DEPTH_QUEUE_LIMIT`` already bounds them."""
     from apps.generation.models import Generation
-    return Generation.objects.filter(user_id=user_id, created_via__in=policy.AGENT_ORIGINS, status__in=ACTIVE_STATUSES).count()
+    return (Generation.objects.filter(user_id=user_id, created_via__in=policy.AGENT_ORIGINS, status__in=ACTIVE_STATUSES)
+            .exclude(kind='depth').count())
 
 
 def price_decision(principal, cost_cents):

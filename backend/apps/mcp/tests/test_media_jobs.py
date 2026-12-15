@@ -19,7 +19,7 @@ from apps.generation.services.audio_submission import AUDIO_READY
 from apps.mcp import results
 from apps.mcp.tools.uploads import USABLE
 from apps.mcp.tools.models import CATALOGUE_SCHEMA
-from apps.mcp_auth import policy
+from apps.mcp_auth import controls, policy
 from apps.media.models import UploadSession
 from apps.workers import depth_submission
 from .support import ERAS, SITE, McpCase
@@ -140,18 +140,19 @@ class MediaJobTests(StorageMixin, McpCase):
             self.assertEqual(row.id, replay.id)
         self.assertEqual(Generation.objects.filter(kind='depth').count(), len(ERAS))
 
-    def test_depth_counts_against_the_running_job_cap_and_its_own_queue_limit(self):
+    def test_queued_depth_jobs_leave_the_running_job_cap_free_and_keep_their_own_queue_limit(self):
+        # Depth jobs cannot be cancelled and wait for the single GPU worker, so they must not hold agent slots.
         clip = self.upload('video-reference', mov_bytes(), 'video/quicktime', 'clip.mov')
         UserLimit.objects.create(user_id=self.user.id, key=policy.ACTIVE_JOBS_LIMIT, value='2', updated_at=1)
-        for index in range(2):
-            self.submitted(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': f'cap-key-{index}'}))
-        self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': 'cap-key-2'}), 'CONCURRENCY_LIMIT')
-        self.assertEqual(Generation.objects.count(), 2)
-        Generation.objects.update(status='succeeded')
-        UserLimit.objects.filter(user_id=self.user.id, key=policy.ACTIVE_JOBS_LIMIT).update(value=str(depth_submission.DEPTH_QUEUE_LIMIT + 1))
         for index in range(depth_submission.DEPTH_QUEUE_LIMIT):
             self.submitted(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': f'queue-key-{index}'}))
+        self.assertEqual(controls.active_jobs(self.user.id), 0)
+        self.assertEqual(self.call(self.raw, 'get_account').structured_content['activeJobs'], 0)
         self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': 'queue-key-x'}), 'CONCURRENCY_LIMIT')
+        self.assertEqual(Generation.objects.count(), depth_submission.DEPTH_QUEUE_LIMIT)
+        sound = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'take.wav')
+        self.submitted(self.run_tool('transcribe_audio', {'audioId': str(sound.id), 'idempotencyKey': 'tx-key-1'}))
+        self.assertEqual(controls.active_jobs(self.user.id), 1)
 
     def test_depth_input_checks(self):
         sound = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'take.wav')

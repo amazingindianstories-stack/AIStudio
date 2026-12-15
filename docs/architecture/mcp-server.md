@@ -191,7 +191,8 @@ cost and output. These tools are exposed to MCP clients with `veevee.generate`:
   worker claims FIFO). It spends nothing and does not wait by default.
 
 Both run through `paid.run` with cost 0 (always auto-approved, no quote), and `controls.admit_paid_submission` runs
-in the row's transaction, so the agent's running-job cap and rate limits count them like any job and an
+in the row's transaction, so the agent's rate limits count them like any job, a transcription takes a
+running-job slot (a depth map does not: it cannot be cancelled and `DEPTH_QUEUE_LIMIT` bounds it), and an
 `idempotencyKey` replay returns the first row (a transcription replay writes no second audio snapshot).
 
 ### Paid calls

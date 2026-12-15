@@ -3,7 +3,8 @@
 Both take the caller's own finished upload (``upload_reference``) and go through the shared services the web uses
 (``audio_submission.submit_transcription`` and ``workers.depth_submission.submit_depth``), with the agent's origin and
 ``controls.admit_paid_submission`` in the row's transaction. That makes the running-job cap, the rate limits and the
-idempotency receipts apply exactly as for a paid job, although neither books spend:
+idempotency receipts apply exactly as for a paid job, although neither books spend (a queued depth map does not count
+as a running job, since it cannot be cancelled; its own queue limit bounds it):
 
 - a transcription books cost 0 (``estimated``), the same as the web does today; no pricing is invented here;
 - a depth map is free and runs on the local GPU worker (one user may hold ``DEPTH_QUEUE_LIMIT`` queued or running).
@@ -22,8 +23,8 @@ from ..runtime import db
 from .generate import LOCATION, UUID, location, uploaded
 
 WAIT = {key: paid.PAID_CONTROLS[key] for key in ('wait', 'maxWaitSeconds', 'idempotencyKey')}
-NO_SPEND = (' Starts at once and books no spend, but counts as a running job and against the call rate limits (get_account '
-            'shows them). Each call without an idempotencyKey starts a new job.')
+NO_SPEND = (' Starts at once and books no spend, but counts against the call rate limits (get_account shows them). '
+            'Each call without an idempotencyKey starts a new job.')
 
 
 def owned_upload(user, identifier, name):
@@ -111,6 +112,7 @@ PREPARE = {'transcribe_audio': prepare_transcription, 'generate_depth': prepare_
     description=('Transcribe one of your audio uploads into a timestamped transcript (speech, music and sound effects) with Gemini, '
                  'as the web Transcribe action does. Upload the file with upload_reference (audio) first. By default waits up to '
                  '45 s; the finished result carries details.transcript and the audio row appears in your library. '
+                 'It counts as a running job until it finishes. '
                  'A transcription is booked at 0 cents, as on the web.' + NO_SPEND + ' ' + USER_DATA),
     input_schema=transcribe_schema, output_schema=results.RESULT_SCHEMA)
 async def transcribe_audio(call):
@@ -123,7 +125,8 @@ async def transcribe_audio(call):
     open_world=False,
     description=('Make a depth map video from one of your video uploads with Depth Anything on Veevee\'s local GPU worker. Upload the '
                  'video with upload_reference (video) first. Free of charge. Jobs run one at a time in order, so by default the call '
-                 'returns the id at once; keep waiting with get_generation.' + NO_SPEND + ' ' + USER_DATA),
+                 'returns the id at once; keep waiting with get_generation. Depth jobs cannot be cancelled and do not count as running '
+                 f'jobs; you can have {depth_submission.DEPTH_QUEUE_LIMIT} queued or running at once.' + NO_SPEND + ' ' + USER_DATA),
     input_schema=depth_schema, output_schema=results.RESULT_SCHEMA)
 async def generate_depth(call):
     if 'wait' not in call.arguments:
