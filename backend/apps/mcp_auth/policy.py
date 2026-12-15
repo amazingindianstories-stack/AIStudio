@@ -27,7 +27,9 @@ PAT_DEFAULT_DAYS, PAT_MAX_DAYS = 90, 365
 DAY_MS = 24 * 60 * 60 * 1000
 LAST_USED_RESOLUTION_MS = 60 * 1000
 
-TOKEN_DAILY_CAP_DEFAULT = 1000
+TOKEN_DAILY_CAP_DEFAULT = 300000  # a new MCP connection's daily cap (still bounded by the user's cap); $3,000
+# The Agents tab's own grant keeps its original $10 token cap; the user's cap and the Agents tab limits still bind it.
+AGENT_GRANT_DAILY_CAP = 1000
 AUTO_APPROVE_DEFAULT, AUTO_APPROVE_MAX = 25, 100
 CONFIRM_AT_CENTS = 100
 

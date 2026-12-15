@@ -109,6 +109,14 @@ class AdminContractTests(TransactionTestCase):
             delete.assert_called_once_with(None)
         self.assertFalse(User.objects.filter(pk=user['id']).exists())
 
+    def test_agent_daily_cap_allows_three_thousand_dollars_up_to_a_ten_thousand_dollar_maximum(self):
+        self.assertEqual(self.post('limits',{'key':'mcpDailyCapCents','value':300000}).json(),{'ok':True})
+        self.assertEqual(self.post('limits',{'key':'mcpDailyCapCents','value':1000000}).json(),{'ok':True})
+        self.assertEqual(self.post('limits',{'key':'mcpDailyCapCents','value':1000001}).status_code,400)
+        user={'userId':fixtures.UID,'key':'mcpDailyCapCents'}
+        self.assertEqual(self.post('user-limits',{**user,'value':300000}).status_code,200)
+        self.assertEqual(self.post('user-limits',{**user,'value':1000001}).status_code,400)
+
     def test_limits_coercion_rounding_personal_types_and_clearing(self):
         self.assertEqual(self.post('limits',{'key':'maxConcurrentJobs','value':'2.5'}).json(),{'ok':True})
         self.assertEqual(AppSetting.objects.get(pk='maxConcurrentJobs').value,'3')
@@ -170,7 +178,7 @@ class AdminContractTests(TransactionTestCase):
         self.assertEqual((result['stats']['totalGenerations'],result['stats']['totalCostCents'],result['stats']['reconciledCostCents'],result['stats']['estimatedCostCents']),(4,50,30,20))
         self.assertEqual(result['users'][0]['genCount'],4)
         self.assertEqual(result['users'][0]['costCents'],50)
-        self.assertEqual(result['limits'],{'maxPromptLength':30000,'maxConcurrentJobs':8,'seedanceConcurrency':3,'mcpDailyCapCents':2000,'mcpActiveJobs':4,'boardAiMonthlyCapCents':10000000,'boardAiEnabled':1,'agentActiveRuns':2,'agentMaxStepsPerRun':40,'agentMaxRunCostCents':1000,'agentGlobalDailyCapCents':20000,'agentMaxConcurrentRuns':8,'agentAttachMaxMb':20,'agentAttachMaxVideoSeconds':300,'agentAttachMaxAudioSeconds':600,'agentAttachImages':1,'agentAttachDocuments':1,'agentAttachVideo':1,'agentAttachAudio':1})
+        self.assertEqual(result['limits'],{'maxPromptLength':30000,'maxConcurrentJobs':8,'seedanceConcurrency':3,'mcpDailyCapCents':300000,'mcpActiveJobs':4,'boardAiMonthlyCapCents':10000000,'boardAiEnabled':1,'agentActiveRuns':2,'agentMaxStepsPerRun':40,'agentMaxRunCostCents':1000,'agentGlobalDailyCapCents':20000,'agentMaxConcurrentRuns':8,'agentAttachMaxMb':20,'agentAttachMaxVideoSeconds':300,'agentAttachMaxAudioSeconds':600,'agentAttachImages':1,'agentAttachDocuments':1,'agentAttachVideo':1,'agentAttachAudio':1})
         self.assertEqual(len(result['pricing']),41)  # Includes both historical Omni 1.1 and current Omni 1.2 pricing and the Nano Banana 3 search row; ByteDance models price from provider_rates.
         self.assertNotIn('private',json.dumps(result))
         self.assertEqual(Pricing.objects.get(pk='Nano Banana Pro').unit_cost_cents,777)

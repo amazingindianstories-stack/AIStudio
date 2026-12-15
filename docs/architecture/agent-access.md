@@ -11,7 +11,7 @@ endpoints.
 - Agent access is an admin opt-in per user and off by default: the `mcpEnabled` user limit, set from the
   admin Users tab (Limits dialog, "Agent access (MCP)"). The same dialog revokes every token a user holds and
   their Agents tab grant.
-- `mcpDailyCapCents` (default 2000, $20) and `mcpActiveJobs` (default 4) are ordinary registered limits
+- `mcpDailyCapCents` (default 300000, $3,000; admin maximum 1000000) and `mcpActiveJobs` (default 4) are ordinary registered limits
   (`admin_dashboard/views.py` `LIMITS`, `src/lib/limits.js`): a global default with per-user overrides.
 - `mcpDailyCapCents` is labelled "Agent daily cap" and covers MCP and the Agents tab. `controls.spent_cents` adds
   the user's `agent_llm_usage` cost for the trailing 24 hours (microcents summed, rounded up once to whole cents); a

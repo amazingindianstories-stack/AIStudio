@@ -47,11 +47,11 @@ export const LIMIT_DEFINITIONS = [
     key: "mcpDailyCapCents",
     label: "Agent daily cap",
     description:
-      "The most a user's AI agents may spend in any 24 hours, in cents (2000 is $20.00). It covers MCP tokens and connected apps and the Agents tab, including the model's token cost. Each token or app also has its own lower limit, chosen when it is created.",
+      "The most a user's AI agents may spend in any 24 hours, in cents (300000 is $3,000.00). It covers MCP tokens and connected apps and the Agents tab, including the model's token cost. Each token or app also has its own lower limit, chosen when it is created.",
     unit: "cents per 24 hours",
-    defaultValue: 2000,
+    defaultValue: 300000,
     min: 1,
-    max: 100000,
+    max: 1000000,
   },
   {
     key: "mcpActiveJobs",

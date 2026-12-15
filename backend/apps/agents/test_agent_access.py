@@ -30,7 +30,7 @@ class AgentGrantTests(McpCase):
         grant = ensure_grant(self.admin.id)
         self.assertEqual(ensure_grant(self.admin.id).id, grant.id)
         self.assertEqual((grant.scopes, grant.daily_cap_cents, grant.auto_approve_cents, grant.auth_version_at_issue, grant.revoked_at),
-                         (list(AGENT_SCOPES), policy.TOKEN_DAILY_CAP_DEFAULT, policy.AUTO_APPROVE_DEFAULT, 0, None))
+                         (list(AGENT_SCOPES), policy.AGENT_GRANT_DAILY_CAP, policy.AUTO_APPROVE_DEFAULT, 0, None))
         User.objects.filter(pk=self.admin.id).update(auth_version=1)                    # a password, role or status change
         with self.assertRaises(AgentGrantInvalid):
             agent_principal(grant.id)

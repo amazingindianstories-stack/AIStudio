@@ -11,7 +11,7 @@ from apps.generation.services.admission import LANE_DEFAULT, LANE_MAX, LANE_SETT
 LIMITS = {'maxPromptLength': (30000, 1, None), 'maxConcurrentJobs': (PER_USER_DEFAULT, 1, PER_USER_MAX),
           LANE_SETTING: (LANE_DEFAULT, 1, LANE_MAX),
           # Agent (MCP) spending: estimator cents per user per trailing day, and queued-or-running agent jobs.
-          'mcpDailyCapCents': (2000, 1, 100000), 'mcpActiveJobs': (4, 1, 8),
+          'mcpDailyCapCents': (300000, 1, 1000000), 'mcpActiveJobs': (4, 1, 8),
           # Board AI (Create with AI): estimator cents per user per calendar month. The default is the ceiling, so
           # no cap applies until an admin sets one.
           'boardAiMonthlyCapCents': (10000000, 1, 10000000),
