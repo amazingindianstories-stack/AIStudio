@@ -100,6 +100,8 @@ Scopes come from `agent-access.md`. Each tool declares its scope, schemas and an
 | `veevee.generate` | `generate_image`, `generate_video` | Every available model, including OmniHuman 2.0 with an uploaded image and audio, and Kling behind `VEEVEE_KLING` |
 | | `upscale_media` | Every Magnific image/video model and registry image models advertising `inputs.upscale` (Nano Banana 3 direct 2K/4K/8K), from a finished generation or the caller's own upload. Magnific remains the default |
 | | `finalize_draft` | Seedance 2.5 draft to its 1080p final (or explicit 4k) |
+| | `transcribe_audio` | Gemini transcript of the caller's own audio upload; booked at 0 cents, as on the web |
+| | `generate_depth` | Depth Anything map of the caller's own video upload on the local GPU worker; free |
 | | `cancel_generation` | Owner or admin; destructive |
 | | `upload_reference` | Image, audio, video or PDF/plain-text document references; returns an id the generate tools accept |
 | `veevee.organize` | `set_favorite`, `set_flagged`, `create_folder`, `rename_folder`, `move_folder` | Folder engine and history writes with optimistic versions (`expectedVersion` is required over MCP) |
@@ -150,8 +152,21 @@ always request PNG; upscale and SVG layering keep the provider's output. `list_m
 
 `apps/mcp/tests/test_catalog_parity.py` maps every registry capability to the `list_models` input that advertises it
 (or marks it priced or an operator policy) and fails when a new capability has no mapping. Not exposed on purpose:
-`batchCount` (call the tool again; each call is quoted and admitted), `videoBestOf` (operator env policy), depth
-(`depth-anything-local`), audio transcription, and text/board jobs; see the parity inventory for the open decisions.
+`batchCount` (call the tool again; each call is quoted and admitted), `videoBestOf` (operator env policy) and
+text/board jobs.
+
+Two tools take uploads rather than catalogue models, so `list_models` does not list them:
+
+- `transcribe_audio` (an `audio-reference` upload) calls `audio_submission.submit_transcription`, the same service
+  the web transcribe view uses. It books exactly what the web books today, cost 0 with basis `estimated`; no
+  separate price exists. The audio worker makes the one provider call.
+- `generate_depth` (a `video-reference` upload) calls `workers.depth_submission.submit_depth`, the web enqueue's
+  service, with the same queueing (one user may hold `DEPTH_QUEUE_LIMIT` queued or running jobs; the single GPU
+  worker claims FIFO). It spends nothing and does not wait by default.
+
+Both run through `paid.run` with cost 0 (always auto-approved, no quote), and `controls.admit_paid_submission` runs
+in the row's transaction, so the agent's running-job cap and rate limits count them like any job and an
+`idempotencyKey` replay returns the first row (a transcription replay writes no second audio snapshot).
 
 ### Paid calls
 

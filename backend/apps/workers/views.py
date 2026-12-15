@@ -1,29 +1,20 @@
 import math
-import uuid
-from django.db import transaction
 from apps.authentication.session import lookup
 from apps.canvas.views import node_route, reply, failure, body, property_of, name_value, truthy
 from apps.admin_dashboard.admin_api import number, rounded, MISSING
 from apps.common.responses import log_activity
-from apps.common.leases import now_ms
 from apps.generation.models import Generation
 from apps.generation.serialization import generation_item
-from apps.library.services.naming import assign_generation_naming
 from apps.media.storage import get_storage
-from apps.media.keys import validate_key, InvalidMediaKey
-from apps.media.grants import authorize_upload_read
 from apps.projects import visibility
-from apps.generation.services.submission import refuse_hidden_project, Refused
+from apps.generation.services.submission import Refused
 from .auth import worker_authorized
 from . import depth
+from .depth_submission import DEPTH_QUEUE_LIMIT, ENCODERS, finished_upload, submit_depth  # noqa: F401 (re-exported)
 
 
 def cut(value, limit):
     return value.encode('utf-16-le', errors='surrogatepass')[:limit*2].decode('utf-16-le', errors='surrogatepass') if isinstance(value, str) else None
-
-
-# Queued or running depth jobs one user may hold; the single external GPU worker claims FIFO.
-DEPTH_QUEUE_LIMIT = 5
 
 
 def integer(value):
@@ -115,15 +106,6 @@ def worker_status(request):
         return failure()
 
 
-def finished_upload(user, key):
-    """True for a ready upload key; any other namespace (generations, exports, depth output) is not a depth input."""
-    try:
-        validate_key(key)
-        return key.startswith('uploads/') and authorize_upload_read(key, str(user.id)) is not None
-    except (InvalidMediaKey, ValueError):
-        return False
-
-
 @node_route(['POST'])
 def enqueue(request):
     user = lookup(request)
@@ -134,36 +116,17 @@ def enqueue(request):
         get = lambda key: property_of(data, key)
         key = name_value(get('inputVideoKey'))
         if not key: return reply(request, {'error': 'An input video is required.'}, 400)
-        try:
-            refuse_hidden_project(user, data)
-        except Refused as refusal:
-            return reply(request, refusal.body, refusal.status)
-        if not finished_upload(user, key):
-            return reply(request, {'error': 'The input video must be a finished upload.'}, 400)
-        if Generation.objects.filter(kind='depth', status__in=('queued', 'running'), user_id=user.id).count() >= DEPTH_QUEUE_LIMIT:
-            return reply(request, {'error': 'Too many depth jobs are queued. Wait for one to finish.', 'code': 'DEPTH_QUEUE_FULL'}, 429)
-        encoder = get('encoder') if get('encoder') in ('vits', 'vitb', 'vitl') else 'vitb'
+        encoder = get('encoder') if get('encoder') in ENCODERS else 'vitb'
         name = cut(get('originalName'), 200) or ''
-        now = now_ms()
-        identifier = uuid.uuid4()
-        result = dict(id=str(identifier), kind='depth', status='queued', prompt=f'Depth map: {name}' if name else 'Depth map',
-            model='Depth Anything (Local)', aspectRatio='16:9', resolution=encoder,
-            trackCharacters=get('trackCharacters') is True, referenceVideos=[key], userId=str(user.id),
-            costCents=0, createdAt=now, updatedAt=now)
-        for field in ('projectId', 'folderId'):
-            if truthy(get(field)): result[field] = get(field)
+        fields = {field: get(field) for field in ('projectId', 'folderId') if truthy(get(field))}
     except Exception:
         return failure()
     try:
-        with transaction.atomic():
-            Generation.objects.create(id=identifier, kind='depth', status='queued', prompt=result['prompt'], model=result['model'],
-                aspect_ratio='16:9', resolution=encoder, track_characters=result['trackCharacters'], reference_videos=[key],
-                project_id=result.get('projectId'), folder_id=result.get('folderId'), user_id=user.id, cost_cents=0, created_at=now, updated_at=now)
-            assign_generation_naming(identifier, result.get('folderId'), result.get('projectId'), now)
-        log_activity(user.id, 'generate', {'id': str(identifier), 'kind': 'depth', 'model': result['model'], 'costCents': 0})
-        return reply(request, result)
-    except Exception:
-        return reply(request, {'error': 'Failed to save the generation request.'}, 500)
+        item = submit_depth(user, key=key, encoder=encoder, name=name, track_characters=get('trackCharacters') is True,
+                            project_id=fields.get('projectId'), folder_id=fields.get('folderId'))
+        return reply(request, item)
+    except Refused as refusal:
+        return reply(request, refusal.body, refusal.status) if refusal.body else failure()
 
 
 @node_route(['GET'])

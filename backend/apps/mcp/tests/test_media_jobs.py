@@ -1,0 +1,123 @@
+"""transcribe_audio and generate_depth over both protocol eras.
+
+Neither tool spends: a transcription is booked at 0 cents as on the web, a depth map is free. Both still take the agent's
+running-job cap, rate limits and idempotency through the shared services the web uses. No provider is ever called: the
+tools only queue rows for the audio and depth workers.
+"""
+import uuid
+from datetime import timedelta
+
+from django.utils import timezone
+
+from apps.admin_dashboard.models import UserLimit
+from apps.generation.models import Generation
+from apps.generation.services.audio_submission import AUDIO_READY
+from apps.mcp import results
+from apps.mcp.tools.uploads import USABLE
+from apps.mcp_auth import policy
+from apps.media.models import UploadSession
+from apps.workers import depth_submission
+from .support import ERAS, McpCase
+from .test_results import StorageMixin, mov_bytes
+
+
+def wav_bytes():
+    return b'RIFF' + (36).to_bytes(4, 'little') + b'WAVEfmt ' + (16).to_bytes(4, 'little') + bytes(16) + b'data' + bytes(4)
+
+
+class MediaJobTests(StorageMixin, McpCase):
+    def setUp(self):
+        super().setUp()
+        self.use_storage()
+        self.raw = self.token()
+
+    def upload(self, purpose, data, mime, filename, *, owner=None, state='ready'):
+        identifier = uuid.uuid4()
+        key = f'uploads/{purpose}/{identifier}.bin'
+        self.store(key, data, mime)
+        return UploadSession.objects.create(
+            id=identifier, actor_id=(owner or self.user).id, key=key, purpose=purpose, content_type=mime, byte_size=len(data),
+            filename=filename, state=state, finalized_at=timezone.now() if state == 'ready' else None,
+            expires_at=timezone.now() + timedelta(hours=1))
+
+    def run_tool(self, tool, arguments, mode='legacy', raw=None):
+        return self.call(raw or self.raw, tool, {'wait': False, **arguments}, mode)
+
+    def submitted(self, result):
+        self.assert_structured(result, results.RESULT_SCHEMA)
+        return Generation.objects.get(pk=result.structured_content['generation']['id'])
+
+    def test_listing_annotations_and_scope(self):
+        self.assertNotIn('transcribe_audio', self.tool_names(self.token(scopes=('veevee.read',))))
+        self.assertNotIn('generate_depth', self.tool_names(self.token(scopes=('veevee.read',))))
+        for era in ERAS:
+            async def tools(client):
+                return {tool.name: tool for tool in (await client.list_tools()).tools}
+            found = self.with_client(self.raw, era, tools)
+            for name in ('transcribe_audio', 'generate_depth'):
+                hints = found[name].annotations
+                self.assertEqual((hints.read_only_hint, hints.destructive_hint, hints.idempotent_hint), (False, False, True))
+            self.assertEqual(found['generate_depth'].input_schema['properties']['encoder']['enum'], ['vits', 'vitb', 'vitl'])
+            self.assertEqual(found['transcribe_audio'].input_schema['required'], ['audioId'])
+
+    def test_transcription_queues_a_free_agent_audio_row(self):
+        sound = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'take.wav')
+        for era in ERAS:
+            row = self.submitted(self.run_tool('transcribe_audio', {'audioId': str(sound.id), 'idempotencyKey': f'tr-{era}-key-1'}, era))
+            self.assertEqual((row.kind, row.status, row.cost_cents, row.cost_basis), ('audio', 'queued', 0, 'estimated'))
+            self.assertEqual((row.created_via, row.provider_status, str(row.user_id)), ('mcp', AUDIO_READY, str(self.user.id)))
+            self.assertEqual((row.submission_input['operation'], row.submission_input['originalName']), ('audio-transcription', 'take.wav'))
+            self.assertEqual(row.reference_audios, ['/api/media/' + sound.key])
+
+    def test_transcription_replay_returns_the_first_row_and_stores_one_snapshot(self):
+        sound = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'take.wav')
+        first = self.submitted(self.run_tool('transcribe_audio', {'audioId': str(sound.id), 'idempotencyKey': 'tr-replay-key'}))
+        again = self.submitted(self.run_tool('transcribe_audio', {'audioId': str(sound.id), 'idempotencyKey': 'tr-replay-key'}))
+        self.assertEqual(first.id, again.id)
+        self.assertEqual(Generation.objects.filter(kind='audio').count(), 1)
+        self.assert_tool_error(self.run_tool('transcribe_audio', {'audioId': str(sound.id), 'name': 'other', 'idempotencyKey': 'tr-replay-key'}),
+                               'IDEMPOTENCY_CONFLICT')
+
+    def test_transcription_input_checks(self):
+        picture = self.upload('image-reference', b'x', 'image/png', 'a.png')
+        unfinished = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'later.wav', state='uploading')
+        self.assert_tool_error(self.run_tool('transcribe_audio', {'audioId': str(uuid.uuid4())}), 'NOT_FOUND')
+        self.assert_tool_error(self.run_tool('transcribe_audio', {'audioId': str(picture.id)}), 'INVALID_INPUT')
+        self.assert_tool_error(self.run_tool('transcribe_audio', {'audioId': str(unfinished.id)}), 'INVALID_INPUT')
+        self.assertFalse(Generation.objects.exists())
+
+    def test_depth_queues_a_free_agent_job_and_replays(self):
+        clip = self.upload('video-reference', mov_bytes(), 'video/quicktime', 'clip.mov')
+        for era in ERAS:
+            row = self.submitted(self.run_tool('generate_depth', {'videoId': str(clip.id), 'encoder': 'vits', 'trackCharacters': True,
+                                                                  'idempotencyKey': f'dp-{era}-key-1'}, era))
+            self.assertEqual((row.kind, row.status, row.cost_cents, row.resolution, row.track_characters),
+                             ('depth', 'queued', 0, 'vits', True))
+            self.assertEqual((row.created_via, row.reference_videos, row.model), ('mcp', [clip.key], 'Depth Anything (Local)'))
+            replay = self.submitted(self.run_tool('generate_depth', {'videoId': str(clip.id), 'encoder': 'vits', 'trackCharacters': True,
+                                                                     'idempotencyKey': f'dp-{era}-key-1'}, era))
+            self.assertEqual(row.id, replay.id)
+        self.assertEqual(Generation.objects.filter(kind='depth').count(), len(ERAS))
+
+    def test_depth_counts_against_the_running_job_cap_and_its_own_queue_limit(self):
+        clip = self.upload('video-reference', mov_bytes(), 'video/quicktime', 'clip.mov')
+        UserLimit.objects.create(user_id=self.user.id, key=policy.ACTIVE_JOBS_LIMIT, value='2', updated_at=1)
+        for index in range(2):
+            self.submitted(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': f'cap-key-{index}'}))
+        self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': 'cap-key-2'}), 'CONCURRENCY_LIMIT')
+        self.assertEqual(Generation.objects.count(), 2)
+        Generation.objects.update(status='succeeded')
+        UserLimit.objects.filter(user_id=self.user.id).delete()
+        for index in range(depth_submission.DEPTH_QUEUE_LIMIT):
+            self.submitted(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': f'queue-key-{index}'}))
+        self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(clip.id), 'idempotencyKey': 'queue-key-x'}), 'CONCURRENCY_LIMIT')
+
+    def test_depth_input_checks(self):
+        sound = self.upload('audio-reference', wav_bytes(), 'audio/wav', 'take.wav')
+        self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(uuid.uuid4())}), 'NOT_FOUND')
+        self.assert_tool_error(self.run_tool('generate_depth', {'videoId': str(sound.id)}), 'INVALID_INPUT')
+        self.assertFalse(Generation.objects.exists())
+
+    def test_upload_reference_lists_the_new_tools(self):
+        self.assertIn('transcribe_audio.audioId', USABLE['audio'])
+        self.assertIn('generate_depth.videoId', USABLE['video'])

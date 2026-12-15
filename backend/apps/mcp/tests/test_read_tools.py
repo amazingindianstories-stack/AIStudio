@@ -83,7 +83,7 @@ class ListModelsTests(Library):
                 self.assertNotIn('kling-image-3', models)                # switched off
                 self.assertNotIn('nano-banana-2', models)                # not offered
                 self.assertNotIn('gemini-omni-flash', models)            # retired
-                self.assertNotIn('depth-anything-local', models)         # no agent tool runs depth
+                self.assertNotIn('depth-anything-local', models)         # generate_depth takes an upload, not a catalogue model
                 self.assertIn('magnific-video-topaz', models)
                 banana = models['nano-banana-2-1']
                 self.assertEqual((banana['kind'], banana['tool'], banana['provider'], banana['cancel']),

@@ -48,8 +48,8 @@ IMPORTS = 2                                     # URL imports running at once in
 ALIASES = {'image/jpg': 'image/jpeg', 'image/pjpeg': 'image/jpeg', 'image/x-png': 'image/png'}
 USABLE = {'image': ['generate_image.referenceIds', 'generate_video.referenceImageIds', 'generate_video.firstFrameId',
                     'generate_video.lastFrameId'],
-          'audio': ['generate_video.referenceAudioIds'],
-          'video': ['generate_video.referenceVideoIds', 'generate_image.videoReferenceIds'],
+          'audio': ['generate_video.referenceAudioIds', 'transcribe_audio.audioId'],
+          'video': ['generate_video.referenceVideoIds', 'generate_image.videoReferenceIds', 'generate_depth.videoId'],
           'document': ['generate_image.documentReferenceIds']}
 DATA_URL = re.compile(r'^data:([^;,]+)?(?:;[^,]*)?;base64,', re.I)
 
