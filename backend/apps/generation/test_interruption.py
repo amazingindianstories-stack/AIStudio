@@ -24,7 +24,7 @@ from .failure_copy import INTERRUPTED, NOT_SENT
 from .models import Generation
 from .providers import higgsfield
 from .prompting import face_judge
-from .services import coordinator, executor, heartbeat, image_execution
+from .services import executor, heartbeat, image_execution
 from .services.deadline import Cancellation, NOT_SENT_MESSAGE, QueueExecutionCancelledError
 from .services.heartbeat import HeartbeatPool, LeaseHeartbeat
 
