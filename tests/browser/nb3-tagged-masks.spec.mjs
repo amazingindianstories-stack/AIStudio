@@ -13,8 +13,12 @@ async function signIn(page, context, baseURL) {
   const payload = Buffer.from(JSON.stringify({ uid: USER_ID, ver: 0, exp: Date.now() + 3600000 })).toString('base64url');
   const signature = createHmac('sha256', process.env.AUTH_SECRET).update(payload).digest('base64url');
   await context.addCookies([{ name: 'veevee_session', value: `${payload}.${signature}`, url: baseURL }]);
+  // The composer draft is scoped per project: a reference staged before the default project loads is replaced by that
+  // project's draft when the scope switches, so wait for the project-scoped history before staging anything.
+  const projectLoaded = page.waitForResponse((response) => /\/api\/history\?projectId=[0-9a-f-]{36}&/.test(response.url()), { timeout: 60000 });
   await page.goto('/');
   await expect(page.getByRole('button', { name: /Desktop fixture/ })).toBeVisible({ timeout: 60000 });
+  await projectLoaded;
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Image', exact: true }).click();
   await page.getByRole('button', { name: /^Model:/ }).click();
   await page.getByRole('menuitem', { name: /^Nano Banana 3(?:\s|$)/ }).click();
