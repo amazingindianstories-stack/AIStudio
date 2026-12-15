@@ -237,3 +237,53 @@ class RegistrySchemaTests(SimpleTestCase):
         self.assertEqual(catalog.upscale_parameters(altered)['scaleFactor']['enum'], ['2x'])
         with self.assertRaises(errors.ToolError):
             upscale_params(altered, {'scaleFactor': '4x'})
+
+
+class ResultDetailTests(StorageMixin, McpCase):
+    """What the web's detail view shows beside the media reaches the agent: text, thoughts, grounding, extra images."""
+    def setUp(self):
+        super().setUp()
+        self.use_storage()
+        self.raw = self.token(scopes=('veevee.read',))
+        extra = self.store('generations/answer/extra-1.png', png_bytes(20, 10), 'image/png')
+        self.row = Generation.objects.create(
+            id=uuid.uuid4(), kind='image', status='succeeded', model='Nano Banana 3', prompt='synthetic grounded answer',
+            url=self.store('generations/answer.png', png_bytes(), 'image/png'), user_id=self.user.id, created_at=1, updated_at=1,
+            submission_input={'task': 'SVG_LAYERING', 'imageGenerationOptions': {'format': 'png'}},
+            provider_usage={'generatedText': 'Here is the answer.', 'thoughtSummaries': ['Considered framing.'],
+                            'groundingSources': [{'uri': 'https://example.org/a', 'title': 'A'}],
+                            'searchEntryPoint': '<div>Search</div>',
+                            'additionalImages': [{'url': extra, 'width': 20, 'height': 10}]})
+
+    def test_get_generation_returns_details_additional_outputs_and_param_echoes(self):
+        for era in ERAS:
+            with self.subTest(era=era):
+                response = self.call(self.raw, 'get_generation', {'id': str(self.row.id), 'wait': False}, era)
+                self.assert_structured(response, results.RESULT_SCHEMA)
+                generation = response.structured_content['generation']
+                self.assertEqual(generation['details'], {
+                    'text': 'Here is the answer.', 'thoughtSummaries': ['Considered framing.'],
+                    'groundingSources': [{'uri': 'https://example.org/a', 'title': 'A'}], 'searchEntryPoint': '<div>Search</div>'})
+                self.assertEqual([output['role'] for output in generation['outputs']], ['primary', 'additional'])
+                extra = generation['outputs'][1]
+                self.assertEqual(extra['mimeType'], 'image/png')
+                self.assertEqual(self.storage.read(granted_key(extra['urls']['original'])), png_bytes(20, 10))
+                self.assertEqual(generation['params']['task'], 'SVG_LAYERING')
+                self.assertEqual(generation['params']['maskEdited'], False)
+
+    def test_download_links_include_additional_images_and_summaries_stay_small(self):
+        links = self.call(self.raw, 'get_download_links', {'ids': [str(self.row.id)], 'variants': ['original']})
+        self.assertFalse(links.is_error, links.content)
+        self.assertEqual([o['role'] for o in links.structured_content['items'][0]['outputs']], ['primary', 'additional'])
+        summary = self.call(self.raw, 'search_generations', {'text': 'synthetic grounded'})
+        item = summary.structured_content['items'][0]
+        self.assertEqual(len(item['outputs']), 1)
+        self.assertNotIn('details', item)
+
+    def test_a_row_without_details_has_none(self):
+        plain = Generation.objects.create(id=uuid.uuid4(), kind='image', status='succeeded', model='Nano Banana 3', prompt='plain',
+                                          url=self.store('generations/plain.png', png_bytes(), 'image/png'),
+                                          user_id=self.user.id, created_at=2, updated_at=2)
+        found = self.call(self.raw, 'get_generation', {'id': str(plain.id), 'wait': False})
+        self.assertNotIn('details', found.structured_content['generation'])
+        self.assertEqual(len(found.structured_content['generation']['outputs']), 1)

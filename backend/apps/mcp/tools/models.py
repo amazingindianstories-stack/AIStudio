@@ -12,7 +12,7 @@ MODEL_SCHEMA = results.obj({
                           'examples': {'type': 'array', 'items': {'type': 'object'}}, 'note': results.nullable(STRING)}),
     'typicalSeconds': results.nullable({'type': 'array', 'items': INTEGER, 'minItems': 2, 'maxItems': 2}),
     'cancel': {'enum': ['none', 'queued_only', 'until_finished']},
-    'output': results.obj({'mimeTypes': {'type': 'array', 'items': STRING}}),
+    'output': results.obj({'mimeTypes': {'type': 'array', 'items': STRING}, 'defaultMimeType': STRING}, ('mimeTypes',)),
 })
 CATALOGUE_SCHEMA = results.obj({'models': {'type': 'array', 'items': MODEL_SCHEMA}})
 

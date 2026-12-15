@@ -134,6 +134,25 @@ link. No persistent media URLs are exposed as layer metadata. Library summaries 
 `set_flagged` sets the shared review flag and optional reason through `patch_metadata`; unflagging clears the reason.
 Generation reads include `flagged` and `flagReason`.
 
+`get_generation` (detail) also returns `details` when the row has them: the model's `text`, `thoughtSummaries`,
+`groundingSources`, `groundingSupports` and `searchEntryPoint` (Nano Banana 3), or an audio row's `transcript`. Further
+images of the same response are `outputs` with `role: "additional"` (also in `get_download_links`). `params` echoes
+`imageGenerationOptions`, the image `task` and `maskEdited`. Summaries (`search_generations`) carry none of these.
+
+### Output format
+
+Models with a registry `format` control (Nano Banana 3) request lossless PNG unless `imageGenerationOptions.format`
+says `auto` or `jpeg` (shared `gemini.build_payload`, PR 218; MCP adds no format of its own). Hard-mask edits and layers
+always request PNG; upscale and SVG layering keep the provider's output. `list_models` advertises
+`output.defaultMimeType: "image/png"` for those models, and result `mimeType` always comes from the stored master.
+
+### Registry parity
+
+`apps/mcp/tests/test_catalog_parity.py` maps every registry capability to the `list_models` input that advertises it
+(or marks it priced or an operator policy) and fails when a new capability has no mapping. Not exposed on purpose:
+`batchCount` (call the tool again; each call is quoted and admitted), `videoBestOf` (operator env policy), depth
+(`depth-anything-local`), audio transcription, and text/board jobs; see the parity inventory for the open decisions.
+
 ### Paid calls
 
 `apps/mcp/paid.py` is the one path for `generate_image`, `generate_video`, `upscale_media` and `finalize_draft`:

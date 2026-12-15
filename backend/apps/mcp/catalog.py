@@ -272,6 +272,18 @@ def cancel_rule(model):
     return 'until_finished' if provider == 'omni' else 'queued_only'
 
 
+def output_of(model):
+    """The file types a model returns. Models with a ``format`` control render lossless PNG unless the call asks for
+    another format (hard-mask edits and layers always do); upscaling and SVG layering keep the provider's own output."""
+    capabilities = model.get('capabilities', {})
+    kind = 'video' if model['kind'] == 'upscale' and capabilities.get('upscaleMedia') == 'video' else \
+        'image' if model['kind'] == 'upscale' else model['kind']
+    found = {'mimeTypes': OUTPUT_TYPES[kind] + (['image/svg+xml'] if capabilities.get('svgLayering') else [])}
+    if 'format' in (capabilities.get('generationControls') or {}):
+        found['defaultMimeType'] = 'image/png'
+    return found
+
+
 def catalogue():
     """``{'models': [...]}`` for the models the agent can run now. Runs on a database thread."""
     pricing, typical = read_pricing(), typical_seconds()
@@ -283,10 +295,7 @@ def catalogue():
             'provider': PROVIDERS.get(model['provider'], model['provider']), 'summary': model.get('hint'),
             'badge': model.get('badge'), 'inputs': inputs(model), 'price': found,
             'typicalSeconds': typical.get(model['id']), 'cancel': cancel_rule(model),
-            'output': {'mimeTypes': OUTPUT_TYPES['video' if model['kind'] == 'upscale' and
-                                                 model['capabilities'].get('upscaleMedia') == 'video' else
-                                                 'image' if model['kind'] == 'upscale' else model['kind']] +
-                         (['image/svg+xml'] if model.get('capabilities', {}).get('svgLayering') else [])}})
+            'output': output_of(model)})
     return {'models': models}
 
 
