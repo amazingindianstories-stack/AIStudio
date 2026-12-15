@@ -64,8 +64,10 @@ test("retrying a tagged-mask chain step confirms a composer load, not a paid gen
     assert.match(copy.description, /^Loads this edit back into the composer/);
     assert.doesNotMatch(copy.description, /paid/);
     assert.equal(copy.maintenanceWrite, undefined);
+    assert.equal(copy.informational, true);
   }
   assert.equal(mediaActionCopy(regenerateActionKind({ id: "plain" })).confirmLabel, "Generate again");
+  assert.deepEqual(Object.keys(MEDIA_ACTION_COPY).filter((kind) => MEDIA_ACTION_COPY[kind].informational), ["loadChainEdit"]);
   assert.equal(mediaActionCopy(regenerateActionKind({ id: "plain" }, "regenerateWithSameSeed")).confirmLabel, "Regenerate");
 });
 

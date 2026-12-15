@@ -82,3 +82,22 @@ test('Tab wraps inside the dialog and Escape cancels when idle', async () => {
     assert.equal(document.querySelector('[role="alertdialog"]'), null);
   });
 });
+
+test('a chain-step Load confirmation shows the neutral info icon, while paid confirmations keep the warning icon', async () => {
+  await withDom(async ({ root, settle }) => {
+    function Asker({ kind }) {
+      const confirmation = useConfirmedAction();
+      return React.createElement(React.Fragment, null,
+        React.createElement('button', { id: 'opener', onClick: () => confirmation.ask(kind, () => true) }, 'Opener'),
+        React.createElement(ConfirmActionDialog, confirmation.dialogProps));
+    }
+    for (const [kind, expected, absent] of [['loadChainEdit', 'lucide-info', 'lucide-triangle-alert'], ['regenerate', 'lucide-triangle-alert', 'lucide-info']]) {
+      await act(async () => root.render(React.createElement(Asker, { key: kind, kind })));
+      await act(async () => document.querySelector('#opener').click());
+      await settle();
+      const dialog = document.querySelector('[role="alertdialog"]');
+      assert.ok(dialog.querySelector(`svg.${expected}`), `${kind} shows ${expected}`);
+      assert.equal(dialog.querySelector(`svg.${absent}`), null, `${kind} does not show ${absent}`);
+    }
+  });
+});

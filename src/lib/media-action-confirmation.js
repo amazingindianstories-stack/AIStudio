@@ -25,6 +25,7 @@ export const MEDIA_ACTION_COPY = {
     description:
       "Loads this edit back into the composer, replacing your current draft. Tagged mask edits are never resent automatically; nothing is generated until you press Generate.",
     confirmLabel: "Load",
+    informational: true,
   },
   cloneToComposer: {
     title: "Replace the current composer?",
